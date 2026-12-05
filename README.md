@@ -98,7 +98,7 @@ curl --fail-with-body \
 | `hesitant` | Boolean, только для `assistant`, кроме манеры `serious` | `false` |
 | `normalize` | `literary`, `conversational` или `null` | Обязательное, включая явный `null` |
 | `seed` | Целое число ≥ 0 | `0` |
-| `temperature` | Конечное число ≥ 0 | Из `bundle.json` модели: 0.3 |
+| `temperature` | Конечное число ≥ 0 | Из `bundle.json` модели (см. `/v1/voices`) |
 | `response_format` | `pcm`, `wav` | Обязательное |
 
 Сочетания ролей, манер и модификаторов проверяются штатной функцией `tags_for`. Неподдерживаемые

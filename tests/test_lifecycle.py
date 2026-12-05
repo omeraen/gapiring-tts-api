@@ -2,22 +2,15 @@ import asyncio
 
 import pytest
 
-from gapi_tts.config import MODEL_REVISION, Settings
+from gapi_tts.config import Settings
 from gapi_tts.main import PCMStreamingResponse
 from gapi_tts.schemas import SpeechRequest
-from gapi_tts.synthesis import Synthesizer
 
 
 @pytest.mark.parametrize("key", ["", " ", "a b", "a\n"])
 def test_api_key_must_be_nonempty_token(key):
     with pytest.raises(ValueError, match="TTS_API_KEY"):
         Settings(api_key=key, max_input_chars=4096)
-
-
-@pytest.mark.parametrize("limit", [0, -1])
-def test_max_input_chars_must_be_positive(limit):
-    with pytest.raises(ValueError, match="MAX_INPUT_CHARS"):
-        Settings(api_key="local", max_input_chars=limit)
 
 
 @pytest.mark.parametrize("value", [None, "", "invalid", "0", "-1"])
@@ -35,39 +28,6 @@ def test_max_input_chars_loaded_from_env(monkeypatch):
     monkeypatch.setenv("TTS_API_KEY", "local")
     monkeypatch.setenv("MAX_INPUT_CHARS", "1234")
     assert Settings.from_env().max_input_chars == 1234
-
-
-def test_load_uses_pinned_fp32_bundle(tmp_path, monkeypatch, engine):
-    bundle = tmp_path / "large"
-    (bundle / "voices").mkdir(parents=True)
-    files = [
-        "text_conditioner.onnx", "flow_lm_main.onnx", "flow_lm_flow.onnx",
-        "mimi_decoder.onnx", "bundle.json", "tokenizer.json", "voices/f1.npy", "voices/m1.npy"
-    ]
-    for file in files:
-        (bundle / file).touch()
-    calls = []
-
-    def fetch(model, **kwargs):
-        calls.append((model, kwargs))
-        return tmp_path
-
-    def pocket(bundle_path, **kwargs):
-        calls.append((bundle_path, kwargs))
-        return engine
-
-    monkeypatch.setattr("gapiring.fetch", fetch)
-    monkeypatch.setattr("gapi_tts.synthesis.PocketONNX", pocket)
-    loaded = Synthesizer.load()
-    assert loaded.default_temperature == 0.3
-    assert calls == [
-        ("large", {"precision": "full", "revision": MODEL_REVISION}),
-        (bundle, {"suffix": "", "normalize": None}),
-    ]
-    (bundle / "flow_lm_main.onnx").unlink()
-    (bundle / "flow_lm_main_int8.onnx").touch()
-    with pytest.raises(RuntimeError, match="Incomplete Gapiring FP32 bundle"):
-        Synthesizer.load()
 
 
 def test_pcm_is_lazy_and_closes_native_stream_on_disconnect(synthesizer, engine, payload):

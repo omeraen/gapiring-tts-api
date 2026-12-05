@@ -8,8 +8,6 @@ MODEL_REPO = "islomov/gapi-uz-gapiring-v2"
 MODEL_REVISION = "71708521a1abf11c7c7f207c38b91a5235c0e35f"
 MODEL_VARIANT = "large"
 MODEL_PRECISION = "full"
-SAMPLE_WIDTH = 2
-DEFAULT_TEMPERATURE = 0.3  # bundle.json at the pinned revision
 MAX_FRAGMENT_CHARS = 200
 
 

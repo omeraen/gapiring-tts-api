@@ -10,7 +10,6 @@ from gapiring.engine import PocketONNX, tags_for
 
 from .audio import float32_to_pcm16, make_wav, silence_pcm16
 from .config import (
-    DEFAULT_TEMPERATURE,
     MODEL_PRECISION,
     MODEL_REPO,
     MODEL_REVISION,
@@ -69,8 +68,6 @@ class Synthesizer:
         # The unmodified engine handles all ONNX sessions, states and cached
         # voice conditioning. Normalize once per API request, outside it.
         synthesizer = cls(PocketONNX(bundle, suffix="", normalize=None))
-        if synthesizer.default_temperature != DEFAULT_TEMPERATURE:
-            raise RuntimeError("Unexpected default temperature in the pinned model")
         logger.info("Gapiring Large v2 FP32 is ready")
         return synthesizer
 
@@ -89,7 +86,7 @@ class Synthesizer:
             pause_samples=int(request.pause * SAMPLE_RATE),
             seed=request.seed,
             # None delegates the default to the model's own bundle.json.
-            temperature=request.temperature if "temperature" in request.model_fields_set else None,
+            temperature=request.temperature,
         )
 
     def stream_pcm(self, plan: SynthesisPlan) -> Generator[bytes, None, None]:

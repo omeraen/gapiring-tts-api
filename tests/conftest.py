@@ -5,13 +5,13 @@ import pytest
 from fastapi.testclient import TestClient
 from gapiring import SAMPLE_RATE
 
-from gapi_tts.config import DEFAULT_TEMPERATURE, Settings
+from gapi_tts.config import Settings
 from gapi_tts.main import create_app
 from gapi_tts.synthesis import Synthesizer
 
 
 class FakeEngine:
-    meta = {"sample_rate": SAMPLE_RATE, "temperature": DEFAULT_TEMPERATURE}
+    meta = {"sample_rate": SAMPLE_RATE, "temperature": 0.42}
 
     def __init__(self) -> None:
         self.calls: list[dict] = []

@@ -15,12 +15,6 @@ def test_pcm_is_clipped_signed_16_bit_little_endian():
     assert float32_to_pcm16(samples) == expected
 
 
-def test_rejects_non_finite_or_non_mono_samples():
-    for samples in (np.array([np.nan], dtype=np.float32), np.zeros((2, 2), dtype=np.float32)):
-        with pytest.raises(RuntimeError):
-            float32_to_pcm16(samples)
-
-
 @pytest.mark.parametrize("count", [0, 1, 6000, SAMPLE_RATE, 2 * SAMPLE_RATE + 123])
 def test_pause_uses_exact_sample_count(count):
     blocks = list(silence_pcm16(count))

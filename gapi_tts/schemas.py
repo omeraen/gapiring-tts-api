@@ -1,10 +1,11 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from gapiring.engine import ROLE_MANNERS, tags_for
 
-from .config import DEFAULT_TEMPERATURE, MODEL_ID
+from .config import MODEL_ID
 
 Voice = Literal["f1", "m1"]
 Role = Literal["operator", "assistant", "assistant_formal", "narrator", "emotional"]
@@ -43,8 +44,18 @@ class SpeechRequest(BaseModel):
     hesitant: bool = False
     normalize: Normalization | None = Field(description="Required; null disables text normalization.")
     seed: int = Field(default=0, ge=0)
-    temperature: NonNegativeFloat = Field(default=DEFAULT_TEMPERATURE)
+    temperature: NonNegativeFloat | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None,
+        description="Defaults to the model configuration when omitted; see /v1/voices.",
+    )
     response_format: AudioFormat
+
+    @field_validator("temperature")
+    @classmethod
+    def validate_temperature(cls, value: float | None) -> float:
+        if value is None:
+            raise ValueError("temperature must be a number when provided")
+        return value
 
     @model_validator(mode="after")
     def validate_style(self) -> "SpeechRequest":

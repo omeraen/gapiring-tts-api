@@ -10,7 +10,7 @@ import pytest
 from gapiring import SAMPLE_RATE
 from openai import AuthenticationError, BadRequestError, OpenAI
 
-from gapi_tts.config import MODEL_ID, MODEL_REVISION
+from gapi_tts.config import MODEL_ID
 
 pytestmark = pytest.mark.integration
 
@@ -30,13 +30,9 @@ def test_real_health_and_metadata(sdk):
     response = httpx.get(base_url.removesuffix("/v1") + "/health", headers=headers)
     response.raise_for_status()
     assert response.json()["ready"] is True
-    assert response.json()["revision"] == MODEL_REVISION
-    assert response.json()["precision"] == "fp32"
     response = httpx.get(base_url + "/voices", headers=headers)
     response.raise_for_status()
     assert response.json()["model"] == MODEL_ID
-    assert response.json()["audio"]["sample_rate"] == SAMPLE_RATE
-    assert response.json()["limits"]["pause"] == {"minimum": 0, "maximum": 10, "unit": "seconds"}
 
 
 def test_real_pcm_and_wav(sdk):

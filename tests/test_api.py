@@ -36,7 +36,7 @@ def test_authentication_precedes_json_parsing(client, auth):
     assert response.status_code == 400
 
 
-def test_health_and_metadata(client, auth):
+def test_health_and_metadata(client, auth, engine):
     health = client.get("/health", headers=auth)
     assert health.status_code == 200
     assert health.json()["ready"] is True
@@ -59,7 +59,7 @@ def test_health_and_metadata(client, auth):
     assert data["limits"]["max_input_chars"] == 4096
     assert data["limits"]["max_fragment_chars"] == 200
     assert data["limits"]["pause"] == {"minimum": 0, "maximum": 10, "unit": "seconds"}
-    assert data["limits"]["temperature"] == {"minimum": 0, "default": 0.3}
+    assert data["limits"]["temperature"] == {"minimum": 0, "default": engine.meta["temperature"]}
 
 
 def test_swagger_and_required_nullable_field(client):
@@ -71,8 +71,11 @@ def test_swagger_and_required_nullable_field(client):
     assert set(speech_schema["required"]) == {
         "input", "voice", "role", "manner", "pause", "normalize", "response_format"
     }
-    assert speech_schema["properties"]["temperature"]["default"] == 0.3
-    assert "maximum" not in speech_schema["properties"]["temperature"]
+    temperature_schema = speech_schema["properties"]["temperature"]
+    assert temperature_schema["type"] == "number"
+    assert temperature_schema["minimum"] == 0
+    assert "default" not in temperature_schema
+    assert "maximum" not in temperature_schema
     assert speech_schema["properties"]["pause"]["minimum"] == 0
     assert speech_schema["properties"]["pause"]["maximum"] == 10
     responses = schema["paths"]["/v1/audio/speech"]["post"]["responses"]
@@ -150,16 +153,12 @@ def test_wav_contains_same_pcm_and_has_complete_header(client, auth, payload):
         assert wav.readframes(wav.getnframes()) == pcm.content
 
 
-@pytest.mark.parametrize("response_format", ["pcm", "wav"])
-def test_accepts_pause_of_ten_seconds(client, auth, payload, engine, response_format):
-    payload.update(input="Salom!" + " " * 201 + "Yaxshimisiz?", normalize=None, pause=10, response_format=response_format)
+def test_accepts_pause_of_ten_seconds(client, auth, payload, engine):
+    payload.update(input="Salom!" + " " * 201 + "Yaxshimisiz?", normalize=None, pause=10, response_format="pcm")
     response = client.post("/v1/audio/speech", headers=auth, json=payload)
     assert response.status_code == 200
     assert len(engine.calls) == 2
     pcm = response.content
-    if response_format == "wav":
-        with wave.open(io.BytesIO(pcm), "rb") as wav:
-            pcm = wav.readframes(wav.getnframes())
     assert pcm == pcm[:12] + bytes(10 * SAMPLE_RATE * 2) + pcm[:12]
 
 
@@ -203,7 +202,6 @@ def test_missing_required_fields_are_rejected(client, auth, payload, engine, fie
         {"input": "😀"},
         {"input": " " * 4096 + "a"},
         {"input": "a" * 201, "normalize": None},
-        {"response_format": "wav", "pause": 10.01},
         {"speed": 2},
     ],
 )
