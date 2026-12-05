@@ -2,8 +2,7 @@ FROM python:3.11.16-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    HF_HOME=/model-cache \
-    ORT_DISABLE_TELEMETRY=1
+    HF_HOME=/model-cache
 
 WORKDIR /app
 COPY requirements.txt .

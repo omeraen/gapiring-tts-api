@@ -36,8 +36,6 @@ class Synthesizer:
 
     def __init__(self, engine: PocketONNX) -> None:
         self._engine = engine
-        if engine.meta["sample_rate"] != SAMPLE_RATE:
-            raise RuntimeError("Unexpected Gapiring sample rate")
         self.default_temperature = float(engine.meta["temperature"])
 
     @classmethod
@@ -72,13 +70,13 @@ class Synthesizer:
         return synthesizer
 
     def prepare(self, request: SpeechRequest, max_input_chars: int) -> SynthesisPlan:
-        fragments = prepare_fragments(request.input, request.normalize, max_input_chars)
         tags = tags_for(
             request.role,
             request.manner,
             serious=request.serious,
             hesitant=request.hesitant,
         )
+        fragments = prepare_fragments(request.input, request.normalize, max_input_chars)
         return SynthesisPlan(
             fragments=fragments,
             tags=tags,
@@ -91,8 +89,8 @@ class Synthesizer:
 
     def stream_pcm(self, plan: SynthesisPlan) -> Generator[bytes, None, None]:
         for index, fragment in enumerate(plan.fragments):
-            if index:
-                yield from silence_pcm16(plan.pause_samples)
+            if index and plan.pause_samples:
+                yield silence_pcm16(plan.pause_samples)
             chunks = self._engine.stream(
                 fragment,
                 tags=plan.tags,

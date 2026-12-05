@@ -4,8 +4,9 @@ import wave
 
 import pytest
 from fastapi.testclient import TestClient
-from gapiring import SAMPLE_RATE
-from gapiring.engine import ROLE_MANNERS, tags_for
+from gapiring import SAMPLE_RATE, VOICES
+from gapiring.engine import ROLES, ROLE_MANNERS, tags_for
+from gapiring.text_front import REGISTERS
 
 from gapi_tts.config import MODEL_ID, MODEL_REVISION, Settings
 from gapi_tts.main import create_app
@@ -71,6 +72,12 @@ def test_swagger_and_required_nullable_field(client):
     assert set(speech_schema["required"]) == {
         "input", "voice", "role", "manner", "pause", "normalize", "response_format"
     }
+    assert speech_schema["properties"]["voice"]["enum"] == list(VOICES)
+    assert speech_schema["properties"]["role"]["enum"] == list(ROLES)
+    assert speech_schema["properties"]["normalize"]["anyOf"] == [
+        {"enum": list(REGISTERS), "type": "string"},
+        {"type": "null"},
+    ]
     temperature_schema = speech_schema["properties"]["temperature"]
     assert temperature_schema["type"] == "number"
     assert temperature_schema["minimum"] == 0
@@ -151,6 +158,21 @@ def test_wav_contains_same_pcm_and_has_complete_header(client, auth, payload):
     with wave.open(io.BytesIO(wav_response.content), "rb") as wav:
         assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, SAMPLE_RATE)
         assert wav.readframes(wav.getnframes()) == pcm.content
+
+
+def test_wav_inference_errors_are_server_errors(synthesizer, engine, auth, payload, monkeypatch):
+    def fail_stream(*args, **kwargs):
+        raise ValueError("Inference failed")
+
+    monkeypatch.setattr(engine, "stream", fail_stream)
+    app = create_app(Settings(api_key="test-local-key", max_input_chars=4096), load_synthesizer=lambda: synthesizer)
+    payload["response_format"] = "wav"
+    with TestClient(app, raise_server_exceptions=False) as client:
+        invalid = client.post("/v1/audio/speech", headers=auth, json={**payload, "manner": "news"})
+        assert invalid.status_code == 400
+        response = client.post("/v1/audio/speech", headers=auth, json=payload)
+        assert response.status_code == 500
+        assert not app.state.synthesis_lock.locked()
 
 
 def test_accepts_pause_of_ten_seconds(client, auth, payload, engine):

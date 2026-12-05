@@ -7,7 +7,6 @@ services:
       TTS_API_KEY: "${TTS_API_KEY}"
       MAX_INPUT_CHARS: "${MAX_INPUT_CHARS}"
       HF_TOKEN: "${HF_TOKEN}"
-      HF_HOME: /model-cache
     volumes:
       - model-cache:/model-cache
     healthcheck:

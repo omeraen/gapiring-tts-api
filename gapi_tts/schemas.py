@@ -1,15 +1,16 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from gapiring import VOICES
+from gapiring.engine import ROLES
+from gapiring.text_front import REGISTERS
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.json_schema import SkipJsonSchema
-
-from gapiring.engine import ROLE_MANNERS, tags_for
 
 from .config import MODEL_ID
 
-Voice = Literal["f1", "m1"]
-Role = Literal["operator", "assistant", "assistant_formal", "narrator", "emotional"]
-Normalization = Literal["literary", "conversational"]
+Voice = Literal[*VOICES]
+Role = Literal[*ROLES]
+Normalization = Literal[*REGISTERS]
 AudioFormat = Literal["pcm", "wav"]
 NonNegativeFloat = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
@@ -56,12 +57,4 @@ class SpeechRequest(BaseModel):
         if value is None:
             raise ValueError("temperature must be a number when provided")
         return value
-
-    @model_validator(mode="after")
-    def validate_style(self) -> "SpeechRequest":
-        if self.manner not in ROLE_MANNERS[self.role]:
-            raise ValueError(f"manner for {self.role!r} must be one of {ROLE_MANNERS[self.role]}")
-        # Use the original library to validate combinations of modifiers and styles.
-        tags_for(self.role, self.manner, serious=self.serious, hesitant=self.hesitant)
-        return self
 

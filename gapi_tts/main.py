@@ -197,10 +197,7 @@ def create_app(
         # WAV needs its final data length in the header. Finish it before
         # returning the response, using the same PCM synthesis path.
         async with lock:
-            try:
-                audio = await run_in_threadpool(synthesizer.wav, plan)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            audio = await run_in_threadpool(synthesizer.wav, plan)
         return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
     app.include_router(router)

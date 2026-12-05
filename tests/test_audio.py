@@ -15,11 +15,9 @@ def test_pcm_is_clipped_signed_16_bit_little_endian():
     assert float32_to_pcm16(samples) == expected
 
 
-@pytest.mark.parametrize("count", [0, 1, 6000, SAMPLE_RATE, 2 * SAMPLE_RATE + 123])
+@pytest.mark.parametrize("count", [0, 1, 6000, SAMPLE_RATE, 2 * SAMPLE_RATE + 123, 10 * SAMPLE_RATE])
 def test_pause_uses_exact_sample_count(count):
-    blocks = list(silence_pcm16(count))
-    assert all(len(block) <= SAMPLE_RATE * 2 for block in blocks)
-    assert b"".join(blocks) == bytes(2 * count)
+    assert silence_pcm16(count) == bytes(2 * count)
 
 
 def test_wav_header_and_frames():

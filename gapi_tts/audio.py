@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import io
 import wave
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 
 import numpy as np
 from gapiring import SAMPLE_RATE
@@ -14,15 +14,8 @@ def float32_to_pcm16(samples: NDArray[np.float32]) -> bytes:
     return (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2").tobytes()
 
 
-def silence_pcm16(samples: int) -> Iterator[bytes]:
-    """Yield silence without allocating an entire potentially long pause."""
-    block_samples = min(samples, SAMPLE_RATE)
-    block = bytes(block_samples * 2)
-    while samples >= block_samples > 0:
-        yield block
-        samples -= block_samples
-    if samples:
-        yield block[: samples * 2]
+def silence_pcm16(samples: int) -> bytes:
+    return bytes(samples * 2)
 
 
 def make_wav(chunks: Iterable[bytes]) -> bytes:
