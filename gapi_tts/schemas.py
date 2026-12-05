@@ -38,7 +38,7 @@ class SpeechRequest(BaseModel):
     voice: Voice
     role: Role
     manner: str = Field(min_length=1, description="Allowed manners depend on the role; see /v1/voices.")
-    pause: NonNegativeFloat = Field(description="Silence between fragments, in seconds.")
+    pause: NonNegativeFloat = Field(le=10, description="Silence between fragments, in seconds.")
     serious: bool = False
     hesitant: bool = False
     normalize: Normalization | None = Field(description="Required; null disables text normalization.")

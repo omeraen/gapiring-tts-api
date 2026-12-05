@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import math
 from collections.abc import Generator
 from dataclasses import dataclass
 
@@ -9,14 +8,13 @@ import gapiring
 from gapiring import SAMPLE_RATE
 from gapiring.engine import PocketONNX, tags_for
 
-from .audio import MAX_WAV_DATA_BYTES, float32_to_pcm16, make_wav, silence_pcm16
+from .audio import float32_to_pcm16, make_wav, silence_pcm16
 from .config import (
     DEFAULT_TEMPERATURE,
     MODEL_PRECISION,
     MODEL_REPO,
     MODEL_REVISION,
     MODEL_VARIANT,
-    SAMPLE_WIDTH,
 )
 from .schemas import SpeechRequest
 from .text import prepare_fragments
@@ -84,20 +82,11 @@ class Synthesizer:
             serious=request.serious,
             hesitant=request.hesitant,
         )
-        pause = request.pause * SAMPLE_RATE
-        if not math.isfinite(pause):
-            raise ValueError("pause is too large to represent in audio samples")
-        pause_samples = int(pause)
-        if (
-            request.response_format == "wav"
-            and pause_samples * SAMPLE_WIDTH * (len(fragments) - 1) > MAX_WAV_DATA_BYTES
-        ):
-            raise ValueError("Requested pauses exceed the RIFF/WAV size limit")
         return SynthesisPlan(
             fragments=fragments,
             tags=tags,
             voice=request.voice,
-            pause_samples=pause_samples,
+            pause_samples=int(request.pause * SAMPLE_RATE),
             seed=request.seed,
             # None delegates the default to the model's own bundle.json.
             temperature=request.temperature if "temperature" in request.model_fields_set else None,

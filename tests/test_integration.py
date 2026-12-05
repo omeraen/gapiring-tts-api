@@ -36,6 +36,7 @@ def test_real_health_and_metadata(sdk):
     response.raise_for_status()
     assert response.json()["model"] == MODEL_ID
     assert response.json()["audio"]["sample_rate"] == SAMPLE_RATE
+    assert response.json()["limits"]["pause"] == {"minimum": 0, "maximum": 10, "unit": "seconds"}
 
 
 def test_real_pcm_and_wav(sdk):
@@ -77,6 +78,9 @@ def test_sdk_gets_openai_compatible_errors(sdk):
         "response_format": "pcm",
         "extra_body": {"role": "assistant", "manner": "warm", "pause": -1, "normalize": None},
     }
+    with pytest.raises(BadRequestError):
+        sdk.audio.speech.create(**params)
+    params["extra_body"]["pause"] = 10.01
     with pytest.raises(BadRequestError):
         sdk.audio.speech.create(**params)
     with OpenAI(base_url=str(sdk.base_url), api_key="wrong-local-key", max_retries=0) as bad_client:
@@ -123,8 +127,8 @@ def test_real_inter_fragment_pause(sdk):
         },
     }
     without_pause = sdk.audio.speech.create(**params).content
-    params["extra_body"]["pause"] = 0.125
+    params["extra_body"]["pause"] = 10
     with_pause = sdk.audio.speech.create(**params).content
-    silence = bytes(int(SAMPLE_RATE * 0.125) * 2)
+    silence = bytes(SAMPLE_RATE * 10 * 2)
     assert len(with_pause) == len(without_pause) + len(silence)
     assert silence in with_pause

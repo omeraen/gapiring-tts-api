@@ -160,7 +160,7 @@ def create_app(
             "limits": {
                 "max_input_chars": settings.max_input_chars,
                 "max_fragment_chars": MAX_FRAGMENT_CHARS,
-                "pause": {"minimum": 0, "unit": "seconds"},
+                "pause": {"minimum": 0, "maximum": 10, "unit": "seconds"},
                 "seed": {"minimum": 0, "default": 0},
                 "temperature": {"minimum": 0, "default": synthesizer.default_temperature},
             },

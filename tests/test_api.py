@@ -58,6 +58,7 @@ def test_health_and_metadata(client, auth):
     assert data["audio"] == {"sample_rate": 24_000, "channels": 1, "encoding": "pcm_s16le"}
     assert data["limits"]["max_input_chars"] == 4096
     assert data["limits"]["max_fragment_chars"] == 200
+    assert data["limits"]["pause"] == {"minimum": 0, "maximum": 10, "unit": "seconds"}
     assert data["limits"]["temperature"] == {"minimum": 0, "default": 0.3}
 
 
@@ -71,6 +72,9 @@ def test_swagger_and_required_nullable_field(client):
         "input", "voice", "role", "manner", "pause", "normalize", "response_format"
     }
     assert speech_schema["properties"]["temperature"]["default"] == 0.3
+    assert "maximum" not in speech_schema["properties"]["temperature"]
+    assert speech_schema["properties"]["pause"]["minimum"] == 0
+    assert speech_schema["properties"]["pause"]["maximum"] == 10
     responses = schema["paths"]["/v1/audio/speech"]["post"]["responses"]
     assert set(responses["200"]["content"]) == {"audio/pcm", "audio/wav"}
     assert "422" not in responses
@@ -146,6 +150,19 @@ def test_wav_contains_same_pcm_and_has_complete_header(client, auth, payload):
         assert wav.readframes(wav.getnframes()) == pcm.content
 
 
+@pytest.mark.parametrize("response_format", ["pcm", "wav"])
+def test_accepts_pause_of_ten_seconds(client, auth, payload, engine, response_format):
+    payload.update(input="Salom!" + " " * 201 + "Yaxshimisiz?", normalize=None, pause=10, response_format=response_format)
+    response = client.post("/v1/audio/speech", headers=auth, json=payload)
+    assert response.status_code == 200
+    assert len(engine.calls) == 2
+    pcm = response.content
+    if response_format == "wav":
+        with wave.open(io.BytesIO(pcm), "rb") as wav:
+            pcm = wav.readframes(wav.getnframes())
+    assert pcm == pcm[:12] + bytes(10 * SAMPLE_RATE * 2) + pcm[:12]
+
+
 @pytest.mark.parametrize("field", ["input", "voice", "role", "manner", "pause", "normalize", "response_format"])
 def test_missing_required_fields_are_rejected(client, auth, payload, engine, field):
     del payload[field]
@@ -169,6 +186,7 @@ def test_missing_required_fields_are_rejected(client, auth, payload, engine, fie
         {"manner": "serious", "hesitant": True},
         {"role": "narrator", "manner": "article", "serious": True, "hesitant": True},
         {"pause": -0.1},
+        {"pause": 10.01},
         {"pause": 1e308},
         {"pause": "0.1"},
         {"pause": True},
@@ -185,7 +203,7 @@ def test_missing_required_fields_are_rejected(client, auth, payload, engine, fie
         {"input": "😀"},
         {"input": " " * 4096 + "a"},
         {"input": "a" * 201, "normalize": None},
-        {"input": " ".join(["Salom"] * 80), "normalize": None, "response_format": "wav", "pause": 1e6},
+        {"response_format": "wav", "pause": 10.01},
         {"speed": 2},
     ],
 )
