@@ -1,0 +1,25 @@
+services:
+  gapi-tts:
+    build: .
+    ports:
+      - "${HOST_PORT}:8000"
+    environment:
+      TTS_API_KEY: "${TTS_API_KEY}"
+      MAX_INPUT_CHARS: "${MAX_INPUT_CHARS}"
+      HF_HOME: /model-cache
+    volumes:
+      - model-cache:/model-cache
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, urllib.request; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/health', headers={'Authorization': 'Bearer ' + os.environ['TTS_API_KEY']}), timeout=3).close()"
+      start_period: 10m
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  model-cache:
