@@ -1,7 +1,6 @@
 from typing import Annotated, Literal
 
-from gapiring import VOICES
-from gapiring.engine import ROLES
+from gapiring import ROLES, VOICES
 from gapiring.text_front import REGISTERS
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.json_schema import SkipJsonSchema
@@ -35,7 +34,7 @@ class SpeechRequest(BaseModel):
         },
     )
 
-    model: Literal["gapiring-large-v2"] = MODEL_ID
+    model: Literal[MODEL_ID] = MODEL_ID
     input: str = Field(min_length=1, description="Text before normalization.")
     voice: Voice
     role: Role

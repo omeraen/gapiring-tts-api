@@ -65,7 +65,7 @@ class Synthesizer:
 
         # The unmodified engine handles all ONNX sessions, states and cached
         # voice conditioning. Normalize once per API request, outside it.
-        synthesizer = cls(PocketONNX(bundle, suffix="", normalize=None))
+        synthesizer = cls(PocketONNX(bundle))
         logger.info("Gapiring Large v2 FP32 is ready")
         return synthesizer
 

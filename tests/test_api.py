@@ -4,8 +4,8 @@ import wave
 
 import pytest
 from fastapi.testclient import TestClient
-from gapiring import SAMPLE_RATE, VOICES
-from gapiring.engine import ROLES, ROLE_MANNERS, tags_for
+from gapiring import ROLES, SAMPLE_RATE, VOICES
+from gapiring.engine import ROLE_MANNERS, tags_for
 from gapiring.text_front import REGISTERS
 
 from gapi_tts.config import MODEL_ID, MODEL_REVISION, Settings

@@ -105,7 +105,6 @@ def create_app(
     async def lifespan(app: FastAPI):
         # Fail fast if the local API key is missing, before downloading weights.
         app.state.settings = settings if settings is not None else Settings.from_env()
-        app.state.synthesizer = None
         app.state.synthesis_lock = asyncio.Lock()
         app.state.synthesizer = await run_in_threadpool(load_synthesizer)
         try:

@@ -19,10 +19,7 @@ _TIGHT_CLAUSE_END = re.compile(r"""[,;:—–]+["'’”»)\]]*(?=[^\W\d_])""")
 
 def _last_punctuation(window: str, patterns: tuple[re.Pattern[str], ...]) -> int:
     for pattern in patterns:
-        cut = max(
-            (m.end() for m in pattern.finditer(window) if 0 < m.end() <= MAX_FRAGMENT_CHARS),
-            default=0,
-        )
+        cut = max((m.end() for m in pattern.finditer(window)), default=0)
         if cut:
             return cut
     return 0
@@ -42,10 +39,7 @@ def split_text(text: str) -> tuple[str, ...]:
         window = remaining[: MAX_FRAGMENT_CHARS + 1]
         cut = _last_punctuation(window, (_SENTENCE_END, _CLAUSE_END))
         if not cut:
-            cut = max(
-                (m.start() for m in _WHITESPACE.finditer(window) if 0 < m.start() <= MAX_FRAGMENT_CHARS),
-                default=0,
-            )
+            cut = max((m.start() for m in _WHITESPACE.finditer(window)), default=0)
         if not cut:
             cut = _last_punctuation(window, (_TIGHT_SENTENCE_END, _TIGHT_CLAUSE_END))
         if not cut:
@@ -62,8 +56,6 @@ def split_text(text: str) -> tuple[str, ...]:
 def prepare_fragments(text: str, normalize: Normalization | None, max_input_chars: int) -> tuple[str, ...]:
     if len(text) > max_input_chars:
         raise ValueError(f"input exceeds MAX_INPUT_CHARS ({max_input_chars})")
-    if not text.strip():
-        raise ValueError("input must not be blank")
     normalized = prepare(text, register=normalize) if normalize is not None else text
     pieces = split_text(normalized)
     if not pieces:
