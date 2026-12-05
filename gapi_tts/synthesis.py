@@ -54,8 +54,6 @@ class Synthesizer:
             "flow_lm_main.onnx",
             "flow_lm_flow.onnx",
             "mimi_decoder.onnx",
-            "bundle.json",
-            "tokenizer.json",
             "voices/f1.npy",
             "voices/m1.npy",
         )

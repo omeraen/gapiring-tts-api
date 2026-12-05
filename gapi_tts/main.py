@@ -24,7 +24,7 @@ from .synthesis import Synthesizer
 bearer = HTTPBearer(auto_error=False, scheme_name="TTS API key")
 
 
-async def require_api_key(
+def require_api_key(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None,
 ) -> None:
@@ -46,7 +46,7 @@ class AuthenticatedRoute(APIRoute):
         handler = super().get_route_handler()
 
         async def authenticated_handler(request: Request) -> Response:
-            await require_api_key(request, await bearer(request))
+            require_api_key(request, await bearer(request))
             return await handler(request)
 
         return authenticated_handler
