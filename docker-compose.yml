@@ -1,5 +1,6 @@
 services:
-  gapi-tts:
+  api:
+    container_name: gapiring-tts-api
     build: .
     ports:
       - "${HOST_PORT}:8000"
