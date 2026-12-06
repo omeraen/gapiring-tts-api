@@ -2,14 +2,24 @@ services:
   api:
     container_name: gapiring-tts-api
     build: .
-    ports:
-      - "${HOST_PORT}:8000"
     environment:
       TTS_API_KEY: "${TTS_API_KEY}"
       MAX_INPUT_CHARS: "${MAX_INPUT_CHARS}"
       HF_TOKEN: "${HF_TOKEN}"
+    ports:
+      - "${HOST_PORT}:8000"
     volumes:
       - model-cache:/model-cache
+    deploy:
+      resources:
+        reservations:
+          devices:
+            -
+              driver: nvidia
+              capabilities:
+                - gpu
+              device_ids:
+                - "${TTS_GPU_ID}"
     healthcheck:
       test:
         - CMD

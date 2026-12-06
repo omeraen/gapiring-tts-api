@@ -12,6 +12,7 @@ Role = Literal[*ROLES]
 Normalization = Literal[*REGISTERS]
 AudioFormat = Literal["pcm", "wav"]
 NonNegativeFloat = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+MAX_PAUSE_SECONDS = 10
 
 
 class SpeechRequest(BaseModel):
@@ -39,7 +40,7 @@ class SpeechRequest(BaseModel):
     voice: Voice
     role: Role
     manner: str = Field(min_length=1, description="Allowed manners depend on the role; see /v1/voices.")
-    pause: NonNegativeFloat = Field(le=10, description="Silence between fragments, in seconds.")
+    pause: NonNegativeFloat = Field(le=MAX_PAUSE_SECONDS, description="Silence between fragments, in seconds.")
     serious: bool = False
     hesitant: bool = False
     normalize: Normalization | None = Field(description="Required; null disables text normalization.")

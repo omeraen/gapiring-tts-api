@@ -2,11 +2,11 @@
 .env
 .env.*
 .venv
+.wheels
 **/__pycache__
 .pytest_cache
 .ruff_cache
 tests
-scripts
 *.pcm
 *.wav
 model-cache

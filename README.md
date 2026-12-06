@@ -1,13 +1,13 @@
 # Gapi TTS
 
 Локальный OpenAI-совместимый HTTP-сервис синтеза узбекской речи на оригинальном **Gapiring Large v2 FP32**.
-FastAPI служит оболочкой над официальной библиотекой `gapiring==0.2.0`,
-без собственного ONNX-рантайма, патчей библиотечных методов, квантования и FFmpeg.
+FastAPI служит оболочкой над библиотекой `gapiring==0.2.0`, собранной с CUDA-патчами,
+без собственного ONNX-рантайма, квантования и FFmpeg.
 
 ## Запуск через Docker Compose
 
-Требуется Docker с Compose. Модель исполняется на CPU. При первом запуске скачивается около 1,3 ГБ весов;
-необходимо также достаточно оперативной памяти для FP32-модели и её рабочих состояний.
+Требуется Docker с Compose и NVIDIA GPU. Запуск без CUDA не поддерживается. При первом запуске
+скачивается около 1,3 ГБ весов; необходимо достаточно видеопамяти для FP32-модели и её рабочих состояний.
 
 Настройки находятся в `.env` (пример — [`.env.example`](.env.example)). Если файла ещё нет, создайте его
 со случайным локальным ключом:
@@ -159,14 +159,21 @@ OpenAI SDK устанавливается только в клиентском/�
 
 Python 3.11, все версии зависимостей зафиксированы в `requirements.txt` (сервер) и
 `requirements-dev.txt` (сервер + тесты и SDK).
+Тесты используют установленный CUDA-wheel Gapiring; для модульных/HTTP-тестов физическая GPU и веса модели не нужны.
 
 ```bash
+# Собрать CUDA-wheel (повторять после изменения patches/).
+docker build --target gapiring-wheel --output type=local,dest=.wheels .
+
 # Если .venv ещё не существует:
 uv venv --python 3.11
-uv pip sync --python .venv/bin/python requirements-dev.txt
+uv pip sync --reinstall-package gapiring --python .venv/bin/python requirements-dev.txt
 
-# Штатный smoke-тест оригинальной модели (скачивает веса в пользовательский кэш HF).
-.venv/bin/python -m scripts.smoke_model
+# Проверка CUDA без загрузки модели.
+.venv/bin/python -m scripts.check_gapiring_cuda
+
+# Smoke-тест синтеза (при остановленном сервисе).
+.venv/bin/python -m scripts.check_gapiring_cuda --smoke
 
 # Модульные/HTTP-тесты с тестовым движком, без скачивания весов.
 .venv/bin/python -m pytest -q -m "not integration"
@@ -182,8 +189,8 @@ TTS_TEST_BASE_URL="http://127.0.0.1:${HOST_PORT}/v1" .venv/bin/python -m pytest 
 
 - Репозиторий: [islomov/gapi-uz-gapiring-v2](https://huggingface.co/islomov/gapi-uz-gapiring-v2).
 - Фиксированная ревизия: [`71708521a1abf11c7c7f207c38b91a5235c0e35f`](https://huggingface.co/islomov/gapi-uz-gapiring-v2/tree/71708521a1abf11c7c7f207c38b91a5235c0e35f).
-- Вариант `large`, `precision="full"`. Перед созданием `PocketONNX` проверяется наличие всех FP32-графов;
-  штатный fallback в INT8 не допускается.
+- Вариант `large`, `precision="full"`. Пропатченный `PocketONNX` загружает только запрошенные FP32-графы;
+  отсутствие любого из них приводит к ошибке, fallback в INT8 не допускается.
 - В [`gapiring==0.2.0`](https://pypi.org/project/gapiring/0.2.0/) высокоуровневый `Gapiring.stream()`
   не предоставляет `pause` и `temperature`, а штатный разбиитель текста имеет мягкий предел длины.
   Поэтому оболочка вызывает `gapiring.fetch`, `text_front.prepare`, `tags_for` и оригинальный

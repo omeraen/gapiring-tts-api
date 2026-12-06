@@ -1,3 +1,5 @@
+./.wheels/gapiring-0.2.0-py3-none-any.whl
+
 annotated-doc==0.0.7
 annotated-types==0.8.0
 anyio==4.16.0
@@ -6,7 +8,6 @@ fastapi==0.165.1
 filelock==4.3.3
 flatbuffers==25.12.19
 fsspec==2026.9.0
-gapiring==0.2.0
 h11==0.16.0
 hf-xet==1.8.0
 httpcore2==2.18.0
@@ -14,7 +15,6 @@ httpx2==2.18.0
 huggingface-hub==2.6.0
 idna==3.21
 numpy==2.4.6
-onnxruntime==1.32.0
 opentelemetry-api==1.46.1
 packaging==26.4
 protobuf==7.36.2
@@ -28,3 +28,12 @@ truststore==0.10.5
 typing-extensions==4.16.0
 typing-inspection==0.4.5
 uvicorn==0.55.0
+
+onnxruntime-gpu[cuda,cudnn]==1.32.0
+nvidia-cuda-runtime==13.0.96
+nvidia-cuda-nvrtc==13.0.88
+nvidia-cublas==13.1.0.3
+nvidia-cufft==12.0.0.61
+nvidia-curand==10.4.0.35
+nvidia-cudnn-cu13==9.24.1.1
+nvidia-nvjitlink==13.0.88

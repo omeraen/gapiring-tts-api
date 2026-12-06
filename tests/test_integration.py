@@ -4,7 +4,7 @@ import io
 import os
 import wave
 
-import httpx
+import httpx2
 import numpy as np
 import pytest
 from gapiring import SAMPLE_RATE
@@ -27,10 +27,10 @@ def sdk():
 def test_real_health_and_metadata(sdk):
     base_url = str(sdk.base_url).rstrip("/")
     headers = {"Authorization": f"Bearer {sdk.api_key}"}
-    response = httpx.get(base_url.removesuffix("/v1") + "/health", headers=headers)
+    response = httpx2.get(base_url.removesuffix("/v1") + "/health", headers=headers)
     response.raise_for_status()
     assert response.json()["ready"] is True
-    response = httpx.get(base_url + "/voices", headers=headers)
+    response = httpx2.get(base_url + "/voices", headers=headers)
     response.raise_for_status()
     assert response.json()["model"] == MODEL_ID
 

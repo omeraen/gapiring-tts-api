@@ -4,6 +4,7 @@ import asyncio
 import secrets
 from collections.abc import Callable, Generator, Mapping
 from contextlib import asynccontextmanager
+from typing import get_args
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Security
 from fastapi.exceptions import RequestValidationError
@@ -18,7 +19,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Send
 
 from .config import MAX_FRAGMENT_CHARS, MODEL_ID, MODEL_REVISION, Settings
-from .schemas import SpeechRequest
+from .schemas import MAX_PAUSE_SECONDS, AudioFormat, SpeechRequest
 from .synthesis import Synthesizer
 
 bearer = HTTPBearer(auto_error=False, scheme_name="TTS API key")
@@ -154,13 +155,13 @@ def create_app(
             },
             "sound_tags": list(EVENTS),
             "normalization": [*REGISTERS, None],
-            "response_formats": ["pcm", "wav"],
+            "response_formats": list(get_args(AudioFormat)),
             "audio": {"sample_rate": SAMPLE_RATE, "channels": 1, "encoding": "pcm_s16le"},
             "limits": {
                 "max_input_chars": settings.max_input_chars,
                 "max_fragment_chars": MAX_FRAGMENT_CHARS,
-                "pause": {"minimum": 0, "maximum": 10, "unit": "seconds"},
-                "seed": {"minimum": 0, "default": 0},
+                "pause": {"minimum": 0, "maximum": MAX_PAUSE_SECONDS, "unit": "seconds"},
+                "seed": {"minimum": 0, "default": SpeechRequest.model_fields["seed"].default},
                 "temperature": {"minimum": 0, "default": synthesizer.default_temperature},
             },
         }

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import gapiring
 from gapiring import SAMPLE_RATE
+from gapiring._cuda import require_cuda
 from gapiring.engine import PocketONNX, tags_for
 
 from .audio import float32_to_pcm16, make_wav, silence_pcm16
@@ -18,7 +19,7 @@ from .config import (
 from .schemas import SpeechRequest
 from .text import prepare_fragments
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("uvicorn.error").getChild(__name__)
 
 
 @dataclass(frozen=True)
@@ -43,26 +44,16 @@ class Synthesizer:
         # fetch() otherwise accepts an upstream GAPIRING_REPO environment override.
         if gapiring.REPO != MODEL_REPO:
             raise RuntimeError(f"Only the original model repository {MODEL_REPO} is supported")
+        require_cuda()
         logger.info("Loading %s (%s, FP32)", MODEL_REPO, MODEL_REVISION)
         root = gapiring.fetch(MODEL_VARIANT, precision=MODEL_PRECISION, revision=MODEL_REVISION)
         bundle = root / MODEL_VARIANT
 
-        # The native loader can fall back to INT8 if the requested graph
-        # doesn't exist. Refuse to start rather than silently change precision.
-        required = (
-            "text_conditioner.onnx",
-            "flow_lm_main.onnx",
-            "flow_lm_flow.onnx",
-            "mimi_decoder.onnx",
-            "voices/f1.npy",
-            "voices/m1.npy",
-        )
+        required = [f"voices/{voice}.npy" for voice in gapiring.VOICES]
         missing = [name for name in required if not (bundle / name).is_file()]
         if missing:
             raise RuntimeError(f"Incomplete Gapiring FP32 bundle: {', '.join(missing)}")
 
-        # The unmodified engine handles all ONNX sessions, states and cached
-        # voice conditioning. Normalize once per API request, outside it.
         synthesizer = cls(PocketONNX(bundle))
         logger.info("Gapiring Large v2 FP32 is ready")
         return synthesizer
@@ -86,9 +77,12 @@ class Synthesizer:
         )
 
     def stream_pcm(self, plan: SynthesisPlan) -> Generator[bytes, None, None]:
+        pause = None
         for index, fragment in enumerate(plan.fragments):
             if index and plan.pause_samples:
-                yield silence_pcm16(plan.pause_samples)
+                if pause is None:
+                    pause = silence_pcm16(plan.pause_samples)
+                yield pause
             chunks = self._engine.stream(
                 fragment,
                 tags=plan.tags,

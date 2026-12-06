@@ -1,6 +1,7 @@
 import io
 import json
 import wave
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,6 +9,7 @@ from gapiring import ROLES, SAMPLE_RATE, VOICES
 from gapiring.engine import ROLE_MANNERS, tags_for
 from gapiring.text_front import REGISTERS
 
+from gapi_tts import synthesis
 from gapi_tts.config import MODEL_ID, MODEL_REVISION, Settings
 from gapi_tts.main import create_app
 from gapi_tts.schemas import SpeechRequest
@@ -46,6 +48,7 @@ def test_health_and_metadata(client, auth, engine):
     response = client.get("/v1/voices", headers=auth)
     assert response.status_code == 200
     data = response.json()
+    fields = SpeechRequest.model_json_schema()["properties"]
     assert data["model"] == MODEL_ID
     assert data["voices"] == [{"id": "f1", "gender": "female"}, {"id": "m1", "gender": "male"}]
     assert data["roles"] == {role: list(manners) for role, manners in ROLE_MANNERS.items()}
@@ -55,12 +58,15 @@ def test_health_and_metadata(client, auth, engine):
     ]
     assert set(data["sound_tags"]) == {"[laugh]", "[pause]", "[breath]", "[sigh]"}
     assert data["normalization"] == ["literary", "conversational", None]
-    assert data["response_formats"] == ["pcm", "wav"]
+    assert data["response_formats"] == fields["response_format"]["enum"]
     assert data["audio"] == {"sample_rate": 24_000, "channels": 1, "encoding": "pcm_s16le"}
     assert data["limits"]["max_input_chars"] == 4096
     assert data["limits"]["max_fragment_chars"] == 200
-    assert data["limits"]["pause"] == {"minimum": 0, "maximum": 10, "unit": "seconds"}
-    assert data["limits"]["temperature"] == {"minimum": 0, "default": engine.meta["temperature"]}
+    assert data["limits"]["pause"] == {
+        "minimum": fields["pause"]["minimum"], "maximum": fields["pause"]["maximum"], "unit": "seconds",
+    }
+    assert data["limits"]["seed"] == {"minimum": fields["seed"]["minimum"], "default": fields["seed"]["default"]}
+    assert data["limits"]["temperature"] == {"minimum": fields["temperature"]["minimum"], "default": engine.meta["temperature"]}
 
 
 def test_swagger_and_required_nullable_field(client):
@@ -74,6 +80,7 @@ def test_swagger_and_required_nullable_field(client):
     }
     assert speech_schema["properties"]["voice"]["enum"] == list(VOICES)
     assert speech_schema["properties"]["role"]["enum"] == list(ROLES)
+    assert speech_schema["properties"]["response_format"]["enum"] == ["pcm", "wav"]
     assert speech_schema["properties"]["normalize"]["anyOf"] == [
         {"enum": list(REGISTERS), "type": "string"},
         {"type": "null"},
@@ -276,3 +283,26 @@ def test_explicit_zero_pause_places_no_silence(synthesizer, payload):
     plan = synthesizer.prepare(SpeechRequest.model_validate(payload), 4096)
     assert len(plan.fragments) > 1
     assert len(b"".join(synthesizer.stream_pcm(plan))) == len(plan.fragments) * 12
+
+
+@pytest.mark.parametrize("pause,words", [(0, 160), (0.25, 1), (0.25, 160)])
+def test_pause_is_allocated_once_per_stream_only_when_needed(synthesizer, payload, monkeypatch, pause, words):
+    payload.update(input=" ".join(["Salom"] * words), normalize=None, pause=pause)
+    plan = synthesizer.prepare(SpeechRequest.model_validate(payload), 4096)
+    allocate = Mock(wraps=synthesis.silence_pcm16)
+    monkeypatch.setattr(synthesis, "silence_pcm16", allocate)
+
+    chunks = synthesizer.stream_pcm(plan)
+    first = next(chunks)
+    allocate.assert_not_called()
+    pcm = [first, *chunks]
+
+    if pause and len(plan.fragments) > 1:
+        allocate.assert_called_once_with(plan.pause_samples)
+        gaps = [chunk for chunk in pcm if len(chunk) == plan.pause_samples * 2]
+        assert len(gaps) == len(plan.fragments) - 1
+        assert len(gaps) > 1
+        assert gaps[0] == bytes(plan.pause_samples * 2)
+        assert all(gap is gaps[0] for gap in gaps)
+    else:
+        allocate.assert_not_called()
