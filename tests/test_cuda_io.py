@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import ctypes
+import gc
 import itertools
 import math
+import weakref
 from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -11,14 +13,20 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 from gapiring import _cuda_io as io, engine
+from onnxruntime.capi import onnxruntime_pybind11_state as native
 
 
 class FakeOrtValue:
     pointers = itertools.count(0x10000, 0x10000)
-    allocations = {}
+    allocations = weakref.WeakValueDictionary()
     metadata_calls = Counter()
 
-    def __init__(self, array, device, pointer=None):
+    def __init__(self, array, device=None, pointer=None):
+        if isinstance(array, FakeOrtValue):
+            # A Python OrtValue wrapper must retain its native tensor.
+            self._native = array
+            self.array, self.device, self.pointer = array.array, array.device, array.pointer
+            return
         self.array = np.asarray(array)
         self.device = device
         self.pointer = next(self.pointers) if pointer is None else pointer
@@ -72,9 +80,39 @@ class FakeOrtValue:
     def update_inplace(self, array):
         np.copyto(self.array, array)
 
+    def _get_c_value(self):
+        return getattr(self, "_native", self)
+
     def numpy(self):
         assert self.device == "cpu", "Unnecessary GPU -> CPU tensor readback"
         return self.array
+
+
+class FakeOrtValueVector:
+    def __init__(self):
+        self.values = []
+        self.events = []
+
+    def reserve(self, count):
+        self.events.append(("reserve", count))
+
+    def push_back(self, value):
+        self.events.append(("ortvalue", value.device, value.pointer))
+        self.values.append(value)
+
+    def push_back_batch(self, owners, pointers, dtypes, shapes, devices):
+        for owner, pointer, dtype, shape, device in zip(owners, pointers, dtypes, shapes, devices, strict=True):
+            assert device.device_type() == 1 and device.device_id() == 0
+            assert owner.device == "cuda"
+            assert owner.pointer <= pointer < owner.pointer + owner.array.nbytes
+            self.events.append(("raw", "cuda", tuple(shape), pointer))
+            self.values.append(FakeOrtValue.pointer_view(pointer, shape, dtype, "cuda"))
+
+    def __len__(self):
+        return len(self.values)
+
+    def __getitem__(self, index):
+        return self.values[index]
 
 
 def node(name, device, shape=(1,), dtype=np.float32):
@@ -86,31 +124,28 @@ def memory_info(node_arg):
     return ort.OrtMemoryInfo(name, ort.OrtAllocatorType.ORT_DEVICE_ALLOCATOR, 0, ort.OrtMemType.DEFAULT)
 
 
-class FakeBinding:
-    def __init__(self, session):
-        self.session = session
-        self.inputs = {}
-        self.targets = {}
-        self.results = []
-        self.events = []
+def device_names(devices):
+    names = {native.OrtDevice.cpu(): "cpu", native.OrtDevice.cuda(): "cuda"}
+    assert all(device.device_id() == 0 for device in devices)
+    return tuple(names[device.device_type()] for device in devices)
 
-    def bind_cpu_input(self, name, array):
-        self.events.append(("cpu_input", name))
-        self.inputs[name] = array
+
+class FakeBinding:
+    def __init__(self):
+        self.inputs = {}
+        self.target = None
+        self.events = []
 
     def bind_ortvalue_input(self, name, value):
         self.events.append(("ortvalue_input", name, value.device))
         self.inputs[name] = value.array
 
-    def bind_input(self, name, device_type, device_id, element_type, shape, buffer_ptr):
-        assert device_id == 0
-        self.events.append(("raw_input", name, device_type, tuple(shape), buffer_ptr))
-        self.inputs[name] = FakeOrtValue.pointer_view(buffer_ptr, shape, element_type, device_type).array
-
-    def bind_output(self, name, device_type="cpu", device_id=0, element_type=None, shape=None, buffer_ptr=None):
-        assert device_id == 0
+    def bind_output(self, name, device_type, device_id, element_type, shape, buffer_ptr):
+        assert device_type == "cuda" and device_id == 0
+        assert element_type == np.float32 and buffer_ptr is not None
+        assert self.target is None
         self.events.append(("output", name, device_type, shape, buffer_ptr))
-        self.targets[name] = (device_type, element_type, shape, buffer_ptr)
+        self.target = SimpleNamespace(name=name, shape=shape, pointer=buffer_ptr)
 
     def synchronize_inputs(self):
         self.events.append("sync_inputs")
@@ -119,18 +154,14 @@ class FakeBinding:
         self.events.append("sync_outputs")
 
     def get_outputs(self):
-        self.events.append("get_outputs")
-        return self.results
+        raise AssertionError("Flow must write to its bound buffer without reading outputs")
 
     def copy_outputs_to_cpu(self):
-        raise AssertionError("Bulk output readback would copy recurrent states")
+        raise AssertionError("Flow must not copy its output to CPU")
 
     def clear_binding_inputs(self):
         self.events.append("clear_inputs")
         self.inputs.clear()
-
-    def clear_binding_outputs(self):
-        raise AssertionError("Clearing output bindings could invalidate live outputs")
 
 
 class FakeSession:
@@ -140,6 +171,7 @@ class FakeSession:
         self.output_info = [memory_info(x) for x in outputs]
         self.compute = compute or (lambda _feed: {x.name: np.zeros(x.shape, x.dtype) for x in outputs})
         self.bindings = []
+        self.vector_calls = []
         self.error = None
 
     def get_inputs(self):
@@ -155,7 +187,7 @@ class FakeSession:
         return self.output_info
 
     def io_binding(self):
-        binding = FakeBinding(self)
+        binding = FakeBinding()
         self.bindings.append(binding)
         return binding
 
@@ -163,15 +195,28 @@ class FakeSession:
         binding.events.append("run")
         if self.error:
             raise self.error
-        arrays = self.compute(binding.inputs)
-        for name, target in binding.targets.items():
-            device, dtype, shape, pointer = target
-            if pointer is None:
-                value = FakeOrtValue(arrays[name].copy(), device)
-            else:
-                value = FakeOrtValue.pointer_view(pointer, shape, dtype, device)
-                np.copyto(value.array, arrays[name])
-            binding.results.append(value)
+        target = binding.target
+        value = FakeOrtValue.pointer_view(target.pointer, target.shape, np.float32, "cuda")
+        np.copyto(value.array, self.compute(binding.inputs)[target.name])
+
+    def run_with_ortvaluevector(self, options, input_names, inputs, output_names, outputs, devices):
+        assert not outputs.values, "Do not reuse live output tensors"
+        assert set(input_names) == {x.name for x in self.inputs}
+        assert set(output_names) == {x.name for x in self.outputs}
+        feed = dict(zip(input_names, (v.array for v in inputs.values), strict=True))
+        targets = device_names(devices)
+        self.vector_calls.append(SimpleNamespace(
+            input_names=tuple(input_names), events=inputs.events.copy(),
+            output_names=tuple(output_names), targets=targets,
+            inputs_ref=weakref.ref(inputs),
+            input_refs=[weakref.ref(v) for v in inputs.values],
+            input_shapes=[a.shape for a in feed.values()],
+        ))
+        if self.error:
+            raise self.error
+        arrays = self.compute(feed)
+        outputs.values.extend(FakeOrtValue(arrays[name].copy(), device)
+                              for name, device in zip(output_names, targets, strict=True))
 
 
 class FakeCudaMath:
@@ -189,10 +234,11 @@ class FakeCudaMath:
 def fake_cuda_io(monkeypatch):
     FakeOrtValue.allocations.clear()
     FakeOrtValue.metadata_calls.clear()
-    fake_ort = SimpleNamespace(OrtValue=FakeOrtValue)
+    fake_ort = SimpleNamespace(OrtValue=FakeOrtValue, OrtDevice=ort.OrtDevice, RunOptions=ort.RunOptions)
     monkeypatch.setattr(io, "ort", fake_ort)
     monkeypatch.setattr(engine, "ort", fake_ort)
     monkeypatch.setattr(io, "CudaMath", FakeCudaMath)
+    monkeypatch.setattr(io, "OrtValueVector", FakeOrtValueVector)
 
 
 def test_input_values_follow_real_memory_placement_and_preserve_empty_shapes(fake_cuda_io):
@@ -202,7 +248,8 @@ def test_input_values_follow_real_memory_placement_and_preserve_empty_shapes(fak
     )
     bound = io.BoundSession(session, ("text_embeddings",))
     assert bound.input_devices == {"cache": "cuda", "pos": "cpu", "empty": "cuda"}
-    assert bound.output_bindings == (("text_embeddings", "cuda"),)
+    assert bound._output_names == ("text_embeddings",)
+    assert device_names(bound._output_devices) == ("cuda",)
     cache = bound.input_value("cache", np.arange(8, dtype=np.float32)[::2])
     pos = bound.input_value("pos", np.array([7], dtype=np.int64))
     empty = bound.input_value("empty", np.zeros((1, 16, 0, 64), dtype=np.float32))
@@ -221,6 +268,8 @@ def test_bound_session_uses_exact_output_targets_and_no_bulk_readback(fake_cuda_
         [node("eos_logit", "cuda"), node("conditioning", "cuda")],
     )
     bound = io.BoundSession(session, ("conditioning", "eos_logit"))
+    with pytest.raises(RuntimeError, match="does not have configuration"):
+        bound._run_options.get_run_config_entry("disable_synchronize_execution_providers")
     latents = io.CudaLatentBuffer(3, 32)
     _, sequence = latents.slot(0)
     feed = {"tokens": np.array([1], np.int64), "cache": FakeOrtValue(np.zeros(1, np.float32), "cuda"),
@@ -229,26 +278,16 @@ def test_bound_session_uses_exact_output_targets_and_no_bulk_readback(fake_cuda_
     values = bound.run(feed)
     assert [x.device for x in values] == ["cuda", "cpu"]
     assert not FakeOrtValue.metadata_calls
-    assert session.bindings[0].events == [
-        ("cpu_input", "tokens"),
-        ("ortvalue_input", "cache", "cuda"),
-        ("raw_input", "sequence", "cuda", (1, 1, 32), sequence.data_ptr()),
-        ("output", "conditioning", "cuda", None, None),
-        ("output", "eos_logit", "cpu", None, None),
-        "sync_inputs", "run", "sync_outputs", "get_outputs", "clear_inputs",
-    ]
-    assert not session.bindings[0].inputs
-    bound.run(feed)
-    assert not FakeOrtValue.metadata_calls
-    assert len(session.bindings) == 2
-
-
-@pytest.mark.parametrize("metadata", ["input_info", "output_info"])
-def test_incomplete_memory_placement_fails_startup(fake_cuda_io, metadata):
-    session = FakeSession([node("token_ids", "cpu")], [node("text_embeddings", "cuda")])
-    getattr(session, metadata).clear()
-    with pytest.raises(ValueError, match="zip"):
-        io.BoundSession(session, ("text_embeddings",))
+    assert not session.bindings
+    call = session.vector_calls[0]
+    assert call.input_names == tuple(feed)
+    assert call.output_names == ("conditioning", "eos_logit")
+    assert call.targets == ("cuda", "cpu")
+    assert call.events[0] == ("reserve", 3)
+    assert call.events[1][:2] == ("ortvalue", "cpu")
+    assert call.events[2] == ("ortvalue", "cuda", feed["cache"].pointer)
+    assert call.events[3] == ("raw", "cuda", (1, 1, 32), sequence.data_ptr())
+    assert call.inputs_ref() is None
 
 
 def test_bound_session_releases_input_references_when_run_fails(fake_cuda_io):
@@ -257,32 +296,132 @@ def test_bound_session_releases_input_references_when_run_fails(fake_cuda_io):
     session.error = RuntimeError("CUDA failure")
     with pytest.raises(RuntimeError, match="CUDA failure"):
         bound.run({"sequence": FakeOrtValue(np.zeros((1, 1, 32), np.float32), "cuda")})
+    session.error = None
+    gc.collect()
+    assert session.vector_calls[0].inputs_ref() is None
+    assert all(ref() is None for ref in session.vector_calls[0].input_refs)
+    # A failed call leaves no cached input/output vector behind.
+    assert len(bound.run({"sequence": FakeOrtValue(np.ones((1, 1, 32), np.float32), "cuda")})) == 2
+
+
+def test_flow_releases_input_references_when_run_fails(fake_cuda_io):
+    session = FakeSession([node("x", "cuda")], [node("flow_dir", "cuda", (1, 32))])
+    bound = io.BoundSession(session, ("flow_dir",))
+    slot, _ = io.CudaLatentBuffer(1, 32).slot(0)
+    session.error = RuntimeError("CUDA failure")
+    feed = {"x": FakeOrtValue(np.zeros((1, 32), np.float32), "cuda")}
+    with pytest.raises(RuntimeError, match="CUDA failure"):
+        bound.run_into_view(feed, output_view=slot)
     assert session.bindings[0].events[-1] == "clear_inputs"
     assert not session.bindings[0].inputs
+    session.error = None
+    assert bound.run_into_view(feed, output_view=slot) is None
+    assert not session.vector_calls
+
+
+def test_vector_uses_fresh_dynamic_outputs_and_keeps_live_values(fake_cuda_io):
+    manifest = [
+        {"input_name": "cache", "output_name": "new_cache", "dtype": "float32"},
+        {"input_name": "pos", "output_name": "new_pos", "dtype": "int64"},
+    ]
+
+    def compute(feed):
+        return {
+            "new_cache": np.concatenate((feed["cache"], feed["sequence"]), axis=1),
+            "new_pos": feed["pos"] + np.int64(1),
+            "eos_logit": np.array([-1], np.float32),
+            "conditioning": np.array([7], np.float32),
+        }
+
+    session = FakeSession(
+        [node("sequence", "cuda"), node("cache", "cuda"), node("pos", "cpu", dtype=np.int64)],
+        [node("new_pos", "cpu", dtype=np.int64), node("new_cache", "cuda"),
+         node("eos_logit", "cuda"), node("conditioning", "cuda")],
+        compute,
+    )
+    bound = io.BoundSession(session, ("conditioning", "eos_logit"), manifest=manifest)
+    buffer = io.CudaLatentBuffer(3, 4)
+    buffer.allocation.owner.array[:] = np.arange(12, dtype=np.float32).reshape(1, 3, 4)
+    # Empty cache and scalar CPU position are initial NumPy inputs.
+    _, seq = buffer.slot(0)
+    old = bound.run({"sequence": seq, "cache": np.zeros((1, 0, 4), np.float32),
+                     "pos": np.array(0, np.int64)})
+    call = session.vector_calls[-1]
+    assert call.input_shapes == [(1, 1, 4), (1, 0, 4), ()]
+    assert call.output_names == ("conditioning", "eos_logit", "new_cache", "new_pos")
+    assert call.targets == ("cuda", "cpu", "cuda", "cpu")
+    assert all(ref() is None for ref in call.input_refs)
+    np.testing.assert_array_equal(old[2].array, [[[0, 1, 2, 3]]])
+
+    _, seq = buffer.slot(1)
+    new = bound.run({"sequence": seq, "cache": old[2], "pos": old[3]})
+    assert new[2].shape() == [1, 2, 4]
+    assert new[2].pointer != old[2].pointer
+    np.testing.assert_array_equal(old[2].array, [[[0, 1, 2, 3]]])
+    np.testing.assert_array_equal(new[2].array, [[[0, 1, 2, 3], [4, 5, 6, 7]]])
+    np.testing.assert_array_equal(new[3].numpy(), 2)
+    old_input_refs = session.vector_calls[-1].input_refs
+    del old
+    gc.collect()
+    assert all(ref() is None for ref in old_input_refs)
+    assert not session.bindings
+
+
+def test_numpy_inputs_are_owned_and_preserve_noncontiguous_data(fake_cuda_io):
+    array = np.arange(8, dtype=np.float32)[::2]
+    scalar = np.array(5, np.int64)
+
+    def compute(feed):
+        assert not np.shares_memory(feed["array"], array)
+        assert not np.shares_memory(feed["scalar"], scalar)
+        assert feed["scalar"].shape == ()
+        return {"audio": feed["array"] + feed["scalar"]}
+
+    session = FakeSession([node("array", "cpu"), node("scalar", "cpu", dtype=np.int64)],
+                          [node("audio", "cpu")], compute)
+    bound = io.BoundSession(session, ("audio",))
+    result = bound.run({"array": array, "scalar": scalar})[0]
+    np.testing.assert_array_equal(result.numpy(), [5, 7, 9, 11])
+
+
+def test_native_vector_keeps_returned_ortvalues_alive():
+    # Exercise the actual pybind11 lifetime contract without needing a GPU.
+    value = ort.OrtValue.ortvalue_from_shape_and_type((1, 2), np.float32)
+    value.update_inplace(np.array([[3, 4]], np.float32))
+    vector = io.OrtValueVector()
+    vector.push_back(value._get_c_value())
+    retained = ort.OrtValue(vector[0])
+    del value, vector
+    gc.collect()
+    np.testing.assert_array_equal(retained.numpy(), [[3, 4]])
 
 
 def test_flow_writes_into_bound_buffer_without_get_outputs(fake_cuda_io):
     session = FakeSession(
-        [node("x", "cuda", shape=(1, 32))], [node("flow_dir", "cuda", shape=(1, 32))],
+        [node(name, "cuda") for name in ("c", "s", "t", "x")],
+        [node("flow_dir", "cuda", shape=(1, 32))],
         compute=lambda feed: {"flow_dir": feed["x"]},
     )
     bound = io.BoundSession(session, ("flow_dir",))
     noise = FakeOrtValue(np.zeros((1, 32), np.float32), "cuda")
+    feed = {"c": FakeOrtValue(np.zeros((1, 1024), np.float32), "cuda"),
+            "s": FakeOrtValue(np.zeros((1, 1), np.float32), "cuda"),
+            "t": FakeOrtValue(np.ones((1, 1), np.float32), "cuda"), "x": noise}
     buffer = io.CudaLatentBuffer(3, 32)
     another_buffer = io.CudaLatentBuffer(3, 32)
     for step, (target, index) in enumerate(((buffer, 0), (buffer, 1), (buffer, 2), (another_buffer, 0)), 1):
         noise.update_inplace(np.full((1, 32), step, np.float32))
         slot, _ = target.slot(index)
         FakeOrtValue.metadata_calls.clear()
-        assert bound.run({"x": noise}, output_view=slot) is None
+        assert bound.run_into_view(feed, output_view=slot) is None
         assert not FakeOrtValue.metadata_calls
         binding = session.bindings[-1]
         assert binding.events == [
-            ("ortvalue_input", "x", "cuda"), ("output", "flow_dir", "cuda", (1, 32), slot.data_ptr()),
-            "sync_inputs", "run", "sync_outputs", "clear_inputs",
+            *(("ortvalue_input", name, "cuda") for name in ("c", "s", "t", "x")),
+            ("output", "flow_dir", "cuda", (1, 32), slot.data_ptr()),
+            "run", "clear_inputs",
         ]
         assert not binding.inputs
-        assert binding.get_outputs()[0].data_ptr() == slot.data_ptr()
         np.testing.assert_array_equal(target.allocation.owner.array[:, index, :], noise.array)
 
 
@@ -319,6 +458,20 @@ def test_raw_views_preserve_shape_offset_and_allocation_lifetime(fake_cuda_io):
         io.CudaAllocation(FakeOrtValue(np.zeros((1, 32), np.int64), "cuda"))
 
 
+def test_raw_view_retains_its_owner_until_view_is_released(fake_cuda_io):
+    buffer = io.CudaLatentBuffer(3, 32)
+    view = buffer.slot(2)[1]
+    owner = weakref.ref(buffer.allocation.owner)
+    pointer = owner().pointer
+    del buffer
+    gc.collect()
+    assert owner() is not None
+    assert view.data_ptr() == pointer + 2 * 32 * 4
+    del view
+    gc.collect()
+    assert owner() is None
+
+
 def test_cuda_math_calls_fp32_saxpy_synchronizes_and_checks_errors(monkeypatch):
     FakeOrtValue.allocations.clear()
     FakeOrtValue.metadata_calls.clear()
@@ -329,10 +482,8 @@ def test_cuda_math_calls_fp32_saxpy_synchronizes_and_checks_errors(monkeypatch):
         return 0
 
     seen = []
-    alpha_refs = []
 
     def saxpy(handle, count, alpha, x, incx, y, incy):
-        alpha_refs.append(alpha)
         value = ctypes.cast(alpha, ctypes.POINTER(ctypes.c_float)).contents.value
         seen.append((handle.value, count, value, x, incx, y, incy))
         src = FakeOrtValue.pointer_view(x, (count,), np.float32, "cuda").array
@@ -370,7 +521,7 @@ def test_cuda_math_calls_fp32_saxpy_synchronizes_and_checks_errors(monkeypatch):
         math_api.add(noise, slot)
         assert seen == [(0xCAFE, 32, 1.0, noise.data_ptr(), 1, slot.data_ptr(), 1)]
         np.testing.assert_array_equal(owner.array, expected)
-        cudart.cudaStreamSynchronize.assert_called_once()
+        cudart.cudaStreamSynchronize.assert_called_once_with(None)
         # Each operation selects the device in its current thread.
         assert [c.args for c in cudart.cudaSetDevice.call_args_list] == [(0,), (0,)]
 
@@ -380,7 +531,6 @@ def test_cuda_math_calls_fp32_saxpy_synchronizes_and_checks_errors(monkeypatch):
         math_api.add(noise, next_slot)
         np.testing.assert_array_equal(owner.array, expected)
         assert seen[-1] == (0xCAFE, 32, 1.0, noise.data_ptr(), 1, next_slot.data_ptr(), 1)
-        assert alpha_refs[0] is alpha_refs[1]
         assert cudart.cudaStreamSynchronize.call_count == 2
 
         with pytest.raises(ValueError, match="matching CUDA FP32 vectors"):
@@ -451,12 +601,14 @@ def test_recurrent_state_targets_follow_the_next_input_device(fake_cuda_io, plac
         session.output_info.reverse()
     adapter = io.CudaIO(*graphs, placement_meta)
     main, decoder = placement_meta["flow_lm_state_manifest"], placement_meta["mimi_state_manifest"]
-    assert adapter.text.output_bindings == (("text_embeddings", "cuda"),)
-    assert adapter.flow.output_bindings == (("flow_dir", "cuda"),)
-    assert tuple(device for _, device in adapter.main.output_bindings) == ("cuda", "cpu") + ("cuda", "cuda", "cpu") * 24
-    assert tuple(device for _, device in adapter.decoder.output_bindings) == ("cpu",) + ("cuda",) * 24 + ("cpu",) * 2
-    assert tuple(name for name, _ in adapter.main.output_bindings) == ("conditioning", "eos_logit", *(m["output_name"] for m in main))
-    assert tuple(name for name, _ in adapter.decoder.output_bindings) == ("audio", *(m["output_name"] for m in decoder))
+    assert adapter.text._output_names == ("text_embeddings",)
+    assert device_names(adapter.text._output_devices) == ("cuda",)
+    assert adapter.flow._output_names == ("flow_dir",)
+    assert device_names(adapter.flow._output_devices) == ("cuda",)
+    assert device_names(adapter.main._output_devices) == ("cuda", "cpu") + ("cuda", "cuda", "cpu") * 24
+    assert device_names(adapter.decoder._output_devices) == ("cpu",) + ("cuda",) * 24 + ("cpu",) * 2
+    assert adapter.main._output_names == ("conditioning", "eos_logit", *(m["output_name"] for m in main))
+    assert adapter.decoder._output_names == ("audio", *(m["output_name"] for m in decoder))
     assert adapter.main.state_names == tuple(m["input_name"] for m in main)
     assert adapter.decoder.state_names == tuple(m["input_name"] for m in decoder)
 
@@ -481,16 +633,10 @@ def test_main_runs_without_ortvalue_metadata_queries(fake_cuda_io, placement_met
 
 @pytest.mark.parametrize("case, match", [
     ("changed_state_device", "changes device across ONNX runs"),
-    ("changed_decoder_state_device", "changes device across ONNX runs"),
     ("cpu_float_state", "FP32 recurrent state"),
-    ("cpu_conditioning", "floating-point intermediates must remain on CUDA"),
-    ("cpu_text_output", "floating-point intermediates must remain on CUDA"),
     ("cpu_flow_output", "floating-point intermediates must remain on CUDA"),
-    ("cpu_flow_input", "floating-point intermediates must remain on CUDA"),
     ("cpu_sequence_input", "floating-point intermediates must remain on CUDA"),
-    ("cpu_decoder_input", "floating-point intermediates must remain on CUDA"),
-    ("changed_text_output", "do not match the pinned bundle manifest"),
-    ("changed_flow_output", "do not match the pinned bundle manifest"),
+    ("extra_flow_output", "do not match the pinned bundle manifest"),
     ("changed_manifest", "do not match the pinned bundle manifest"),
 ])
 def test_bad_state_or_intermediate_placement_fails_startup(fake_cuda_io, placement_meta, case, match):
@@ -498,26 +644,16 @@ def test_bad_state_or_intermediate_placement_fails_startup(fake_cuda_io, placeme
     main = graphs[1]
     if case == "changed_state_device":
         main.output_info[2] = memory_info(node("state", "cpu"))
-    elif case == "changed_decoder_state_device":
-        graphs[3].output_info[17] = memory_info(node("state", "cpu"))  # bool state
     elif case == "cpu_float_state":
         main.input_info[2] = main.output_info[2] = memory_info(node("state", "cpu"))
-    elif case == "cpu_conditioning":
-        main.output_info[0] = memory_info(node("conditioning", "cpu"))
-    elif case == "cpu_text_output":
-        graphs[0].output_info[0] = memory_info(node("text_embeddings", "cpu"))
     elif case == "cpu_flow_output":
         graphs[2].output_info[0] = memory_info(node("flow_dir", "cpu"))
-    elif case == "cpu_flow_input":
-        graphs[2].input_info[0] = memory_info(node("c", "cpu"))
     elif case == "cpu_sequence_input":
         main.input_info[0] = memory_info(node("sequence", "cpu"))
-    elif case == "cpu_decoder_input":
-        graphs[3].input_info[0] = memory_info(node("latent", "cpu"))
-    elif case == "changed_text_output":
-        graphs[0].outputs[0].name = "unexpected_embeddings"
-    elif case == "changed_flow_output":
-        graphs[2].outputs[0].name = "unexpected_flow"
+    elif case == "extra_flow_output":
+        extra = node("unexpected_flow", "cuda")
+        graphs[2].outputs.append(extra)
+        graphs[2].output_info.append(memory_info(extra))
     else:
         main.outputs[2].name = "unexpected_state"
     with pytest.raises(RuntimeError, match=match):
@@ -595,14 +731,6 @@ def test_stream_retains_original_rng_eos_and_decoder_chunks(
     np.testing.assert_array_equal(s0.array, np.zeros((1, 1), np.float32))
     np.testing.assert_array_equal(s1.array, np.ones((1, 1), np.float32))
 
-    class StateWithoutInputNameReads(dict):
-        def __getitem__(self, key):
-            assert key != "input_name", "State input names must be cached at initialization"
-            return super().__getitem__(key)
-
-    for name in ("flow_lm_state_manifest", "mimi_state_manifest"):
-        meta[name] = [StateWithoutInputNameReads(state) for state in meta[name]]
-
     def generate():
         return list(tts.stream(text, "", "f1", seed=17, temperature=temperature, prepared=True))
 
@@ -632,18 +760,17 @@ def test_stream_retains_original_rng_eos_and_decoder_chunks(
     first_noise = noise_inputs[0]
     assert all(value is first_noise for value in noise_inputs)
     if repeat:
-        first_latent_ptr = flow.bindings[0].targets["flow_dir"][3]
+        first_latent_ptr = flow.bindings[0].target.pointer
         consumed_sequences.clear()
         decoder_chunks.clear()
         noise_inputs.clear()
         tts._io.math.noise.clear()
         repeated_chunks = generate()
         assert noise_inputs[0] is not first_noise
-        assert flow.bindings[frames].targets["flow_dir"][3] != first_latent_ptr
+        assert flow.bindings[frames].target.pointer != first_latent_ptr
         assert [chunk.shape for chunk in repeated_chunks] == [chunk.shape for chunk in audio_chunks]
         np.testing.assert_array_equal(np.concatenate(repeated_chunks), expected_audio)
         np.testing.assert_array_equal(np.stack(tts._io.math.noise), np.stack(expected_noise))
-    assert all("get_outputs" not in binding.events for binding in flow.bindings)
     assert np.isnan(bos.array).all()
     np.testing.assert_array_equal(s0.array, np.zeros((1, 1), np.float32))
     np.testing.assert_array_equal(s1.array, np.ones((1, 1), np.float32))

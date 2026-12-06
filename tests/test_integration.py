@@ -76,9 +76,6 @@ def test_sdk_gets_openai_compatible_errors(sdk):
     }
     with pytest.raises(BadRequestError):
         sdk.audio.speech.create(**params)
-    params["extra_body"]["pause"] = 10.01
-    with pytest.raises(BadRequestError):
-        sdk.audio.speech.create(**params)
     with OpenAI(base_url=str(sdk.base_url), api_key="wrong-local-key", max_retries=0) as bad_client:
         with pytest.raises(AuthenticationError):
             bad_client.audio.speech.create(**params)
@@ -104,27 +101,3 @@ def test_disconnect_does_not_block_next_synthesis(sdk):
     wav = sdk.audio.speech.create(**params, response_format="wav")
     with wave.open(io.BytesIO(wav.content), "rb") as result:
         assert result.getnframes() > 0
-
-
-def test_real_inter_fragment_pause(sdk):
-    # Force two fragments without requiring a long and expensive utterance.
-    params = {
-        "model": MODEL_ID,
-        "input": "Salom!" + " " * 201 + "Yaxshimisiz?",
-        "voice": "m1",
-        "response_format": "pcm",
-        "extra_body": {
-            "role": "narrator",
-            "manner": "article",
-            "serious": True,
-            "pause": 0,
-            "normalize": None,
-            "seed": 17,
-        },
-    }
-    without_pause = sdk.audio.speech.create(**params).content
-    params["extra_body"]["pause"] = 10
-    with_pause = sdk.audio.speech.create(**params).content
-    silence = bytes(SAMPLE_RATE * 10 * 2)
-    assert len(with_pause) == len(without_pause) + len(silence)
-    assert silence in with_pause

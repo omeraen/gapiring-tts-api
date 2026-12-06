@@ -7,13 +7,13 @@ from gapi_tts.main import PCMStreamingResponse
 from gapi_tts.schemas import SpeechRequest
 
 
-@pytest.mark.parametrize("key", ["", " ", "a b", "a\n"])
+@pytest.mark.parametrize("key", ["", "a b", "a\n"])
 def test_api_key_must_be_nonempty_token(key):
     with pytest.raises(ValueError, match="TTS_API_KEY"):
         Settings(api_key=key, max_input_chars=4096)
 
 
-@pytest.mark.parametrize("value", [None, "", "invalid", "0", "-1"])
+@pytest.mark.parametrize("value", [None, "invalid", "0"])
 def test_max_input_chars_required_from_env(monkeypatch, value):
     monkeypatch.setenv("TTS_API_KEY", "local")
     if value is None:

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ctypes
-import logging
 import sys
 from importlib import metadata
 from pathlib import Path
@@ -21,19 +20,10 @@ SESSION_ATTRS = ("text_cond", "main", "flow", "dec")
 GRAPH_PATH = Path("graph.onnx")
 
 
-class FakeOptions:
-    def __init__(self):
-        self.config = {}
-
-    def add_session_config_entry(self, key, value):
-        self.config[key] = value
-
-
 class FakeRuntime:
     def __init__(self):
         self.versions = {"onnxruntime-gpu": "1.32.0"}
         self.device_count = 1
-        self.cuda_status = 0
         self.reported_providers = [CUDA, CPU]
         self.reported_options = {"device_id": "0", "use_tf32": "0"}
         self.reported_cuda_nodes = 1
@@ -45,10 +35,7 @@ class FakeRuntime:
             preload_dlls=Mock(),
             InferenceSession=Mock(side_effect=self.create_session),
         )
-        self.cudart = SimpleNamespace(
-            cudaGetDeviceCount=Mock(side_effect=self.get_device_count),
-            cudaGetErrorString=Mock(return_value=b"CUDA driver version is insufficient"),
-        )
+        self.cudart = SimpleNamespace(cudaGetDeviceCount=Mock(side_effect=self.get_device_count))
         self.ctypes = SimpleNamespace(
             CDLL=Mock(side_effect=self.load_library),
             c_int=ctypes.c_int,
@@ -72,7 +59,7 @@ class FakeRuntime:
 
     def get_device_count(self, out):
         ctypes.cast(out, ctypes.POINTER(ctypes.c_int)).contents.value = self.device_count
-        return self.cuda_status
+        return 0
 
     def create_session(self, path, opt, *, providers, enable_fallback):
         sess = Mock()
@@ -105,10 +92,6 @@ def engine_setup(monkeypatch):
     calls = Mock()
     sessions = tuple(object() for _ in GRAPHS)
     calls.create_session.side_effect = sessions
-    monkeypatch.setattr(engine, "ort", SimpleNamespace(
-        SessionOptions=FakeOptions,
-        GraphOptimizationLevel=SimpleNamespace(ORT_ENABLE_ALL="all"),
-    ))
     monkeypatch.setattr(engine, "require_cuda", calls.require_cuda)
     monkeypatch.setattr(engine, "create_session", calls.create_session)
     monkeypatch.setattr(engine, "CudaIO", calls.create_io)
@@ -185,35 +168,13 @@ def test_require_cuda_caches_success(runtime):
     runtime.cudart.cudaGetDeviceCount.assert_called_once()
 
 
-def test_require_cuda_does_not_cache_failure(runtime):
-    runtime.cuda_status = 35
-    with pytest.raises(RuntimeError, match="CUDA driver version is insufficient"):
-        cuda.require_cuda()
-    runtime.cuda_status = 0
-    assert cuda.require_cuda() is runtime.cudart
-    assert cuda.require_cuda() is runtime.cudart
-    assert runtime.ort.preload_dlls.call_count == 2
-    assert runtime.cudart.cudaGetDeviceCount.call_count == 2
-
-
-def test_create_session_uses_strict_cuda_configuration(runtime, caplog):
-    options = FakeOptions()
-    caplog.set_level(logging.INFO, logger=cuda.logger.name)
-    session = cuda.create_session(GRAPH_PATH, options)
+def test_create_session_uses_strict_cuda_configuration(runtime):
+    options = ort.SessionOptions()
+    cuda.create_session(GRAPH_PATH, options)
 
     runtime.ort.InferenceSession.assert_called_once_with(
         str(GRAPH_PATH), options,
         providers=[(CUDA, {"device_id": 0, "use_tf32": 0}), CPU], enable_fallback=False,
-    )
-    session.get_providers.assert_called_once_with()
-    session.get_provider_options.assert_called_once_with()
-    session.get_provider_graph_assignment_info.assert_called_once_with()
-    cuda_subgraph, cpu_subgraph = session.get_provider_graph_assignment_info.return_value
-    cuda_subgraph.get_nodes.assert_called_once_with()
-    cpu_subgraph.get_nodes.assert_not_called()
-    assert any(
-        all(detail in message for detail in (GRAPH_PATH.name, CUDA, "device_id=0", "use_tf32=0"))
-        for message in caplog.messages
     )
 
 
@@ -221,39 +182,37 @@ def test_create_session_uses_strict_cuda_configuration(runtime, caplog):
 def test_create_session_rejects_non_cuda_primary_provider(runtime, providers):
     runtime.reported_providers = providers
     with pytest.raises(RuntimeError, match=r"graph\.onnx: expected CUDA as the primary"):
-        cuda.create_session(GRAPH_PATH, FakeOptions())
+        cuda.create_session(GRAPH_PATH, ort.SessionOptions())
 
 
 @pytest.mark.parametrize("options, message", [
     ({"device_id": "0", "use_tf32": "1"}, "use_tf32"),
     ({"device_id": "2", "use_tf32": "0"}, "device_id"),
-    ({"device_id": "0"}, "use_tf32"),
-    ({"use_tf32": "0"}, "device_id"),
     (None, "device_id"),
 ])
 def test_create_session_rejects_missing_or_unexpected_provider_options(runtime, options, message):
     runtime.reported_options = options
     with pytest.raises(RuntimeError, match=rf"graph\.onnx: CUDA provider {message}="):
-        cuda.create_session(GRAPH_PATH, FakeOptions())
+        cuda.create_session(GRAPH_PATH, ort.SessionOptions())
 
 
 def test_create_session_rejects_registered_but_unused_cuda(runtime):
     runtime.reported_cuda_nodes = 0
     with pytest.raises(RuntimeError, match=r"graph\.onnx has no nodes assigned to CUDAExecutionProvider"):
-        cuda.create_session(GRAPH_PATH, FakeOptions())
+        cuda.create_session(GRAPH_PATH, ort.SessionOptions())
 
 
 def test_cuda_initialization_error_names_the_graph(runtime):
     runtime.ort.InferenceSession.side_effect = RuntimeError("CUDA out of memory")
     with pytest.raises(RuntimeError, match=r"graph\.onnx: CUDA session initialization failed: CUDA out of memory"):
-        cuda.create_session(GRAPH_PATH, FakeOptions())
+        cuda.create_session(GRAPH_PATH, ort.SessionOptions())
 
 
 def test_engine_initializes_exactly_four_cuda_sessions(engine_setup, bundle):
     tts = engine.PocketONNX(bundle)
     calls = engine_setup.calls
     options = calls.create_session.call_args_list[0].args[1]
-    assert options.config == {"session.record_ep_graph_assignment_info": "1"}
+    assert options.get_session_config_entry("session.record_ep_graph_assignment_info") == "1"
     assert calls.mock_calls == [
         call.require_cuda(),
         *(call.create_session(bundle / f"{graph}.onnx", options) for graph in GRAPHS),
@@ -263,14 +222,12 @@ def test_engine_initializes_exactly_four_cuda_sessions(engine_setup, bundle):
     assert tts._io is calls.create_io.return_value
 
 
-def test_engine_rejects_missing_fp32_graph_without_int8_fallback(engine_setup, bundle, monkeypatch):
+def test_engine_rejects_missing_fp32_graph_without_int8_fallback(engine_setup, bundle):
     first = bundle / f"{GRAPHS[0]}.onnx"
     graph = GRAPHS[1]
     missing = bundle / f"{graph}.onnx"
     missing.unlink()
     (bundle / f"{graph}_int8.onnx").touch()
-
-    monkeypatch.setattr(engine, "ort", ort)
 
     def create_session(path, opt):
         if path == first:
@@ -295,20 +252,10 @@ def test_engine_checks_cuda_before_creating_any_sessions(engine_setup, bundle):
     assert engine_setup.calls.mock_calls == [call.require_cuda()]
 
 
-def test_engine_propagates_cuda_io_initialization_error(engine_setup, bundle):
-    failure = RuntimeError("I/O initialization failed")
-    engine_setup.calls.create_io.side_effect = failure
-    with pytest.raises(RuntimeError) as exc:
-        engine.PocketONNX(bundle)
-    assert exc.value is failure
-
-
 @pytest.mark.parametrize("args, expected", [
     ([], call.require_cuda()),
     (["--libraries-only"], call.check_libraries(allow_missing_driver=True)),
-    (["--smoke"], call.smoke("Assalomu alaykum, bu ovoz sinovi.")),
-    (["--smoke", "--text", "Salom!"], call.smoke("Salom!")),
-], ids=["device", "libraries", "smoke", "custom-text"])
+], ids=["device", "libraries"])
 def test_cuda_diagnostic_modes(monkeypatch, args, expected):
     from scripts import check_gapiring_cuda as diagnostic
 

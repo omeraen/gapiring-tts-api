@@ -17,13 +17,12 @@ def bundle(tmp_path: Path) -> Path:
     bundle = tmp_path / MODEL_VARIANT
     (bundle / "voices").mkdir(parents=True)
     (bundle / "bundle.json").write_text(json.dumps({
-        "latent_dim": 32, "conditioning_dim": 1024, "temperature": 0.3, "sample_rate": gapiring.SAMPLE_RATE,
+        "latent_dim": 32, "conditioning_dim": 1024,
     }))
     for graph in ("text_conditioner", "flow_lm_main", "flow_lm_flow", "mimi_decoder"):
         (bundle / f"{graph}.onnx").touch()
     for voice in gapiring.VOICES:
         (bundle / "voices" / f"{voice}.npy").touch()
-    (bundle / "tokenizer.json").touch()
     return bundle
 
 

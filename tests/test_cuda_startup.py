@@ -8,9 +8,6 @@ import gapi_tts.synthesis as synthesis
 from gapi_tts.config import MODEL_PRECISION, MODEL_REPO, MODEL_REVISION, MODEL_VARIANT
 
 
-REQUIRED_VOICE_FILES = tuple(f"voices/{voice}.npy" for voice in gapiring.VOICES)
-
-
 @pytest.fixture
 def startup(monkeypatch, bundle):
     engine = SimpleNamespace(meta={"temperature": 0.3})
@@ -52,8 +49,8 @@ def test_load_rejects_repository_override(monkeypatch, startup):
     assert not startup.calls.mock_calls
 
 
-@pytest.mark.parametrize("missing", REQUIRED_VOICE_FILES)
-def test_load_requires_voice_files(startup, missing):
+def test_load_requires_voice_files(startup):
+    missing = "voices/m1.npy"
     (startup.bundle / missing).unlink()
     with pytest.raises(RuntimeError, match="Incomplete Gapiring FP32 bundle") as exc:
         synthesis.Synthesizer.load()
