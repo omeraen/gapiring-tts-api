@@ -300,7 +300,6 @@ def test_bound_session_releases_input_references_when_run_fails(fake_cuda_io):
     gc.collect()
     assert session.vector_calls[0].inputs_ref() is None
     assert all(ref() is None for ref in session.vector_calls[0].input_refs)
-    # A failed call leaves no cached input/output vector behind.
     assert len(bound.run({"sequence": FakeOrtValue(np.ones((1, 1, 32), np.float32), "cuda")})) == 2
 
 
@@ -342,7 +341,6 @@ def test_vector_uses_fresh_dynamic_outputs_and_keeps_live_values(fake_cuda_io):
     bound = io.BoundSession(session, ("conditioning", "eos_logit"), manifest=manifest)
     buffer = io.CudaLatentBuffer(3, 4)
     buffer.allocation.owner.array[:] = np.arange(12, dtype=np.float32).reshape(1, 3, 4)
-    # Empty cache and scalar CPU position are initial NumPy inputs.
     _, seq = buffer.slot(0)
     old = bound.run({"sequence": seq, "cache": np.zeros((1, 0, 4), np.float32),
                      "pos": np.array(0, np.int64)})
@@ -385,7 +383,7 @@ def test_numpy_inputs_are_owned_and_preserve_noncontiguous_data(fake_cuda_io):
 
 
 def test_native_vector_keeps_returned_ortvalues_alive():
-    # Exercise the actual pybind11 lifetime contract without needing a GPU.
+    # Test native ownership on CPU.
     value = ort.OrtValue.ortvalue_from_shape_and_type((1, 2), np.float32)
     value.update_inplace(np.array([[3, 4]], np.float32))
     vector = io.OrtValueVector()

@@ -108,7 +108,7 @@ diff --git a/src/gapiring/_cuda_io.py b/src/gapiring/_cuda_io.py
 new file mode 100644
 --- /dev/null
 +++ b/src/gapiring/_cuda_io.py
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,270 @@
 +"""CUDA-resident inference without changing the original model or sampling."""
 +
 +from __future__ import annotations
@@ -215,10 +215,10 @@ new file mode 100644
 +            for arg, info in zip(session.get_outputs(), session.get_output_memory_infos(), strict=True)
 +        }
 +        expected_names = {*primary_outputs, *(state["output_name"] for state in manifest)}
-+        # Requests use manifest order, not graph output order.
 +        if output_devices.keys() != expected_names:
 +            raise RuntimeError("ONNX outputs do not match the pinned bundle manifest")
 +
++        # Request primary outputs, then states in manifest order.
 +        bindings = [(name, "cpu" if name in ("eos_logit", "audio") else "cuda") for name in primary_outputs]
 +        if any(device == "cuda" and output_devices[name] != "cuda" for name, device in bindings):
 +            raise RuntimeError("Gapiring floating-point intermediates must remain on CUDA")
@@ -233,8 +233,7 @@ new file mode 100644
 +            state_names.append(input_name)
 +            bindings.append((output_name, device))
 +        self.state_names = tuple(state_names)
-+        # run_with_ortvaluevector accepts native OrtDevices and handles all
-+        # output allocations in one call. Only names/devices are cached.
++        # Cache output names and native devices, not tensors.
 +        cpu_device = ort.OrtDevice.make("cpu", CUDA_DEVICE_ID)._get_c_device()
 +        self._cuda_device = ort.OrtDevice.make("cuda", CUDA_DEVICE_ID)._get_c_device()
 +        self._output_names = tuple(name for name, _ in bindings)
@@ -254,29 +253,24 @@ new file mode 100644
 +        inputs = OrtValueVector()
 +        inputs.reserve(len(feed))
 +        push = inputs.push_back
-+        # The original feed retains every CudaView allocation through Run.
-+        # Existing OrtValues are copied as reference-counted tensor handles.
 +        for value in feed.values():
 +            if isinstance(value, ort.OrtValue):
++                # Copy reference-counted handles, not tensor data.
 +                push(value._get_c_value())
 +            elif isinstance(value, CudaView):
-+                # ORT's raw-pointer batch API can wrap a contiguous CUDA view
-+                # without allocating, copying or reading back its backing tensor.
++                # Borrow the CUDA pointer; feed keeps its allocation alive.
 +                inputs.push_back_batch(
 +                    [value.allocation.owner], [value.data_ptr()], [np.float32],
 +                    [value.shape], [self._cuda_device],
 +                )
 +            else:
-+                # NumPy inputs are initial states / prefill inputs, not the
-+                # recurrent hot path. Own their storage in ORT so even an
-+                # aliased output cannot outlive a borrowed NumPy buffer.
++                # Use ORT-owned memory; outputs may alias inputs and outlive NumPy arrays.
 +                host_value = ort.OrtValue.ortvalue_from_shape_and_type(value.shape, value.dtype.type)
 +                host_value.update_inplace(value)
 +                push(host_value._get_c_value())
 +
-+        # A new vector on every call: ORT allocates the actual dynamic shapes.
-+        # Never refill a vector referenced by live output OrtValues or retain
-+        # previous K/V inputs in a session-level binding.
++        # Fresh vectors allow dynamic shapes and avoid retaining old K/V caches.
++        # Never reuse output vectors with live OrtValues.
 +        outputs = OrtValueVector()
 +        self.session.run_with_ortvaluevector(
 +            self._run_options, tuple(feed), inputs,
@@ -285,16 +279,14 @@ new file mode 100644
 +        return [ort.OrtValue(outputs[i]) for i in range(len(outputs))]
 +
 +    def run_into_view(self, feed: dict[str, ort.OrtValue], *, output_view: CudaView) -> None:
-+        # Only Flow uses this path; its sole CUDA output is validated at
-+        # initialization. Do not apply it to dynamic recurrent outputs.
++        # Flow only: one preallocated CUDA output, no dynamic recurrent states.
 +        binding = self.session.io_binding()
 +        try:
 +            for name, value in feed.items():
 +                binding.bind_ortvalue_input(name, value)
 +            name, = self._output_names
 +            binding.bind_output(name, "cuda", CUDA_DEVICE_ID, np.float32, output_view.shape, output_view.data_ptr())
-+            # The run itself is synchronous. CudaMath.add also synchronizes
-+            # SAXPY before another session can consume the latent.
++            # ORT synchronizes execution by default.
 +            self.session.run_with_iobinding(binding)
 +        finally:
 +            binding.clear_binding_inputs()
