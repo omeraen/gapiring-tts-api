@@ -1,3 +1,4 @@
+# Upstream Gapiring with only its ORT dependency changed to onnxruntime-gpu.
 ./.wheels/gapiring-0.2.0-py3-none-any.whl
 
 annotated-doc==0.0.7
@@ -14,7 +15,9 @@ httpcore2==2.18.0
 httpx2==2.18.0
 huggingface-hub==2.6.0
 idna==3.21
+ml-dtypes==0.5.4
 numpy==2.4.6
+onnx==1.21.0
 opentelemetry-api==1.46.1
 packaging==26.4
 protobuf==7.36.2

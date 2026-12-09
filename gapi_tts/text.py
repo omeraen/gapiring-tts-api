@@ -43,8 +43,6 @@ def split_text(text: str) -> tuple[str, ...]:
         if not cut:
             cut = _last_punctuation(window, (_TIGHT_SENTENCE_END, _TIGHT_CLAUSE_END))
         if not cut:
-            # Splitting a single overlong word would violate the whole-word
-            # requirement. Reject it instead of truncating or mangling it.
             raise ValueError(f"A word exceeds the {MAX_FRAGMENT_CHARS}-character fragment limit")
         pieces.append(remaining[:cut].rstrip())
         remaining = remaining[cut:].lstrip()

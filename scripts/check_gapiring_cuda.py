@@ -20,10 +20,13 @@ def smoke(text: str) -> None:
         pause=0.25, normalize="literary", response_format="pcm",
     )
     synth = Synthesizer.load()
-    plan = synth.prepare(request, max_input_chars=len(text))
-    started = time.monotonic()
-    with closing(synth.stream_pcm(plan)) as chunks:
-        pcm = b"".join(chunks)
+    try:
+        plan = synth.prepare(request, max_input_chars=len(text))
+        started = time.monotonic()
+        with closing(synth.stream_pcm(plan)) as chunks:
+            pcm = b"".join(chunks)
+    finally:
+        synth.close()
     if not any(pcm):
         raise RuntimeError("Synthesis produced empty or silent PCM16 audio")
     samples = len(pcm) // 2
@@ -41,7 +44,7 @@ def main() -> int:
 
     try:
         if args.libraries_only:
-            from gapiring._cuda import check_libraries
+            from gapi_tts._cuda import check_libraries
 
             check_libraries(allow_missing_driver=True)
             print("OK: CUDA/cuDNN and ONNX Runtime GPU dependencies checked; driver/device and model must be tested at runtime")
@@ -49,7 +52,7 @@ def main() -> int:
             logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
             smoke(args.text)
         else:
-            from gapiring._cuda import require_cuda
+            from gapi_tts._cuda import require_cuda
 
             require_cuda()
             print("OK: CUDA device is available; model inference not tested")

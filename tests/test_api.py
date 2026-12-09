@@ -109,15 +109,19 @@ def test_default_parameters_reach_native_engine(client, auth, payload, engine):
     assert response.headers["content-type"] == "audio/pcm"
     assert "content-length" not in response.headers  # a StreamingResponse, not a buffered body
     assert len(response.content) == 12
-    assert len(engine.calls) == 1
-    assert engine.calls[0] == {
+    assert engine.calls == [{
         "text": "Assalomu alaykum!",
         "tags": tags_for("assistant", "warm"),
         "voice": "f1",
         "seed": 0,
         "temperature": None,
-        "prepared": True,
-    }
+        "context": engine.contexts[0],
+    }]
+    assert engine.context_calls == [{
+        "text": "Assalomu alaykum!",
+        "tags": tags_for("assistant", "warm"),
+        "voice": "f1",
+    }]
     assert engine.closed == 1
 
 
@@ -149,6 +153,11 @@ def test_fragment_limit_and_pause(client, auth, payload, engine):
     pieces = split_text(text)
     assert len(pieces) > 1
     assert [call["text"] for call in engine.calls] == list(pieces)
+    assert engine.context_calls == [
+        dict(text=piece, tags=tags_for("assistant", "warm"), voice="f1")
+        for piece in pieces
+    ]
+    assert all(call["context"] is context for call, context in zip(engine.calls, engine.contexts, strict=True))
     assert all(len(call["text"]) <= 200 for call in engine.calls)
     assert all(call["seed"] == 7 and call["temperature"] == 0.6 for call in engine.calls)
     clip = response.content[:12]
@@ -189,6 +198,25 @@ def test_missing_required_nullable_field_is_rejected(client, auth, payload, engi
     assert response.json()["error"]["param"] == "normalize"
     assert engine.calls == []
 
+
+@pytest.mark.parametrize("response_format", ["pcm", "wav"])
+def test_later_fragment_context_error_precedes_all_synthesis(client, auth, payload, engine, monkeypatch, response_format):
+    payload.update(input=" ".join(["Salom"] * 90), normalize=None, response_format=response_format)
+    visited = []
+    original = engine.validate_context
+
+    def validate(text, tags, voice):
+        visited.append(text)
+        if len(visited) == 2:
+            raise ValueError("Required K/V context exceeds capacity")
+        return original(text, tags, voice)
+
+    monkeypatch.setattr(engine, "validate_context", validate)
+    response = client.post("/v1/audio/speech", headers=auth, json=payload)
+    assert response.status_code == 400
+    assert "K/V context" in response.json()["error"]["message"]
+    assert visited == list(split_text(payload["input"])[:2])
+    assert not engine.calls
 
 @pytest.mark.parametrize(
     "changes",
@@ -261,6 +289,7 @@ def test_configured_raw_limit_and_model_loaded_once(synthesizer, engine, payload
         assert calls == ["loaded"]
         app.state.synthesizer = None
         assert client.get("/health", headers=auth).status_code == 503
+    assert engine.close_calls == 1
 
 
 @pytest.mark.parametrize("pause,words", [(0, 160), (0.25, 160), (10, 160), (0.25, 1)],

@@ -10,3 +10,7 @@ __pycache__/
 *.pcm
 *.wav
 model-cache/
+gapi_tts_cuda/
+*.onnx
+*.onnx.data
+flow_lm_main.data

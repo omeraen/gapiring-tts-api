@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import AsyncIterator, Callable, Generator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from typing import get_args
+from typing import TypeVar, get_args
 
+import anyio
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Security
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -23,6 +26,8 @@ from .schemas import MAX_PAUSE_SECONDS, AudioFormat, SpeechRequest
 from .synthesis import Synthesizer
 
 bearer = HTTPBearer(auto_error=False, scheme_name="TTS API key")
+logger = logging.getLogger("uvicorn.error").getChild(__name__)
+T = TypeVar("T")
 
 
 def require_api_key(
@@ -60,23 +65,55 @@ def get_synthesizer(request: Request) -> Synthesizer:
     return synthesizer
 
 
-class PCMStreamingResponse(StreamingResponse):
-    """Serialize access to the one model, and clean up on disconnect."""
+class InferenceWorker:
+    """One OS thread owns the CUDA sessions, bindings and captured graphs."""
 
-    def __init__(self, chunks: Generator[bytes, None, None], lock: asyncio.Lock) -> None:
+    def __init__(self) -> None:
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gapi-cuda")
+
+    async def run(self, fn: Callable[..., T], *args) -> T:
+        future = asyncio.get_running_loop().run_in_executor(self._executor, fn, *args)
+        try:
+            return await asyncio.shield(future)
+        except asyncio.CancelledError:
+            # The native call cannot be interrupted safely. Wait for this step
+            # before closing its generator and releasing the model lock.
+            with anyio.CancelScope(shield=True):
+                try:
+                    await future
+                except Exception:
+                    logger.exception("Inference failed while cancelling a request")
+            raise
+
+    async def close(self) -> None:
+        await run_in_threadpool(self._executor.shutdown)
+
+
+class PCMStreamingResponse(StreamingResponse):
+    """Serialize access to the one model, and clean up on its owner thread."""
+
+    def __init__(self, chunks: Generator[bytes, None, None], lock: asyncio.Lock,
+                 worker: InferenceWorker) -> None:
         self._chunks = chunks
         self._lock = lock
-        super().__init__(chunks, media_type="audio/pcm", headers={"Cache-Control": "no-store"})
+        self._worker = worker
+        super().__init__(self._iterate(), media_type="audio/pcm", headers={"Cache-Control": "no-store"})
+
+    async def _iterate(self) -> AsyncIterator[bytes]:
+        # Do not let Starlette schedule generator steps on arbitrary workers.
+        # None is the end-of-stream sentinel (StopIteration cannot cross a Future).
+        while (chunk := await self._worker.run(next, self._chunks, None)) is not None:
+            yield chunk
 
     async def stream_response(self, send: Send) -> None:
-        # Waiting for the model doesn't occupy a threadpool worker. Starlette
-        # advances the synchronous generator in its threadpool, not on the
-        # event loop. The lock is held through the last chunk or disconnect.
+        # Waiting for the model doesn't occupy a worker. The lock is held
+        # through the last chunk or cancellation cleanup.
         async with self._lock:
             try:
                 await super().stream_response(send)
             finally:
-                self._chunks.close()
+                with anyio.CancelScope(shield=True):
+                    await self._worker.run(self._chunks.close)
 
 
 def error_response(
@@ -107,11 +144,20 @@ def create_app(
         # Fail fast if the local API key is missing, before downloading weights.
         app.state.settings = settings if settings is not None else Settings.from_env()
         app.state.synthesis_lock = asyncio.Lock()
-        app.state.synthesizer = await run_in_threadpool(load_synthesizer)
+        worker = InferenceWorker()
+        app.state.inference_worker = worker
         try:
-            yield
+            synthesizer = await worker.run(load_synthesizer)
+            app.state.synthesizer = synthesizer
+            try:
+                yield
+            finally:
+                app.state.synthesizer = None
+                with anyio.CancelScope(shield=True):
+                    await worker.run(synthesizer.close)
         finally:
-            app.state.synthesizer = None
+            with anyio.CancelScope(shield=True):
+                await worker.close()
 
     app = FastAPI(
         title="Gapi TTS",
@@ -192,12 +238,12 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         lock: asyncio.Lock = request.app.state.synthesis_lock
+        worker: InferenceWorker = request.app.state.inference_worker
         if payload.response_format == "pcm":
-            return PCMStreamingResponse(synthesizer.stream_pcm(plan), lock)
-        # WAV needs its final data length in the header. Finish it before
-        # returning the response, using the same PCM synthesis path.
+            return PCMStreamingResponse(synthesizer.stream_pcm(plan), lock, worker)
+        # WAV requires the final data length in its header.
         async with lock:
-            audio = await run_in_threadpool(synthesizer.wav, plan)
+            audio = await worker.run(synthesizer.wav, plan)
         return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
     app.include_router(router)

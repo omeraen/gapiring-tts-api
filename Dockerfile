@@ -8,10 +8,9 @@ RUN apt-get update \
 WORKDIR /build
 RUN pip download --no-deps --no-binary=:all: --no-build-isolation gapiring==0.2.0 \
     && tar -xzf gapiring-0.2.0.tar.gz
-COPY patches/gapiring-cuda-provider.patch patches/gapiring-cuda-io-binding.patch ./
+COPY patches/gapiring-ort-gpu.patch ./
 WORKDIR /build/gapiring-0.2.0
-RUN patch --batch --forward --fuzz=0 -p1 < ../gapiring-cuda-provider.patch \
-    && patch --batch --forward --fuzz=0 -p1 < ../gapiring-cuda-io-binding.patch \
+RUN patch --batch --forward --fuzz=0 -p1 < ../gapiring-ort-gpu.patch \
     && pip wheel --no-deps --no-build-isolation --wheel-dir /wheels .
 
 FROM scratch AS gapiring-wheel
@@ -28,7 +27,7 @@ WORKDIR /app
 COPY requirements.txt ./
 COPY --from=gapiring-builder /wheels/ ./.wheels/
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install -r requirements.txt \
+    pip install --timeout 120 --retries 5 -r requirements.txt \
     && pip check \
     && useradd --create-home --uid 10001 tts \
     && mkdir -p /model-cache \

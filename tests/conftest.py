@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gapi_tts.config import MODEL_VARIANT, Settings
+from gapi_tts.cuda_runtime import ValidatedContext
 from gapi_tts.main import create_app
 from gapi_tts.synthesis import Synthesizer
 
@@ -31,7 +32,19 @@ class FakeEngine:
 
     def __init__(self) -> None:
         self.calls: list[dict] = []
+        self.context_calls: list[dict] = []
+        self.contexts: list[ValidatedContext] = []
         self.closed = 0
+        self.close_calls = 0
+
+    def validate_context(self, text: str, tags: str, voice: str) -> ValidatedContext:
+        self.context_calls.append(dict(text=text, tags=tags, voice=voice))
+        context = ((len(self.context_calls),), 1, 67)
+        self.contexts.append(context)
+        return context
+
+    def close(self) -> None:
+        self.close_calls += 1
 
     def stream(self, text: str, **params) -> Generator[np.ndarray, None, None]:
         self.calls.append({"text": text, **params})
